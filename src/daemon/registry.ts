@@ -1,32 +1,27 @@
 import { hostname } from "node:os";
-import { basename } from "node:path";
-import { NAME_RE, slugify } from "../core/addr.ts";
-import { AgentLinkError, invalid, notFound } from "../core/errors.ts";
-import { type RepoInfo, repoInfo, repoInfoAsync } from "../core/git.ts";
-import {
-  coversQuery,
-  facetsOf,
-  homeShort,
-  identityLine,
-  LIMITS,
-  modelFamily,
-  modelShort,
-  projectName,
-  sessionTag,
-} from "../core/identity.ts";
+import { slugify } from "../core/addr.ts";
+import { AgentLinkError, notFound } from "../core/errors.ts";
+import type { repoInfo } from "../core/git.ts";
+import { coversQuery, facetsOf, LIMITS, projectName, sessionTag } from "../core/identity.ts";
 import { ulid } from "../core/ids.ts";
-import { ancestry, isAlive } from "../core/proc.ts";
+import { isAlive } from "../core/proc.ts";
 import { safeField } from "../core/sanitize.ts";
 import { didYouMean } from "../core/suggest.ts";
 import { type DaemonContext, iso } from "./context.ts";
+import { holdsRow, identifyCaller, runAncestor } from "./registry/callers.ts";
+import { Names } from "./registry/names.ts";
+import { RepoCache } from "./registry/repos.ts";
+import { agentView, isLive } from "./registry/view.ts";
 import {
   type AgentRow,
   type AgentState,
   type CallerInfo,
   type Capabilities,
   parseJson,
-  toolLabel,
 } from "./types.ts";
+
+export { holdsRow } from "./registry/callers.ts";
+export { agentView, isLive } from "./registry/view.ts";
 
 export interface RegisterInput {
   tool: string;
@@ -45,36 +40,23 @@ export interface RegisterInput {
   chain?: { pid: number; start?: string }[];
 }
 
-const DEFAULT_BRANCHES = ["main", "master", "HEAD", "trunk", "develop"];
-/** Auto names stay addressable (NAME_RE allows 63 characters) even with a number appended. */
-const clipName = (name: string) => slugify(name, 56);
-
-export const isLive = (a: Pick<AgentRow, "state">) => a.state === "busy" || a.state === "idle";
-
 const OFFLINE_RETENTION_MS = 14 * 24 * 3600_000;
 const PIDLESS_STALE_MS = 30 * 60_000;
-const REPO_TTL_MS = 60_000;
 /** An unchanged state refreshes last_seen_at at most this often (each write is a commit). */
 const SEEN_EVERY_MS = 30_000;
-
-/** Whether a process in `chain` is the one recorded for `row` (same pid, not a reused one). */
-export const holdsRow = (
-  row: Pick<AgentRow, "pid" | "pid_start">,
-  chain: { pid: number; start?: string }[],
-) =>
-  chain.some((p) => p.pid === row.pid && (!row.pid_start || !p.start || p.start === row.pid_start));
 
 export type StateListener = (agent: AgentRow, previous: AgentState) => void;
 
 export class Registry {
   readonly #ctx: DaemonContext;
   readonly #listeners = new Set<StateListener>();
-  readonly #repos = new Map<string, { at: number; info: RepoInfo }>();
-  readonly #reading = new Map<string, Promise<void>>();
+  readonly #repos = new RepoCache();
+  readonly #names: Names;
   readonly #claimWarned = new Map<string, number>();
 
   constructor(ctx: DaemonContext) {
     this.#ctx = ctx;
+    this.#names = new Names(ctx, this);
   }
 
   onStateChange(fn: StateListener): void {
@@ -141,7 +123,7 @@ export class Registry {
     const title = safeField(raw.title, LIMITS.title) ?? undefined;
     const input: RegisterInput = { ...raw, model, title };
     // `git` runs outside the transaction (it can take a while on a big or cold repo).
-    const repo = input.cwd ? this.#repoInfo(input.cwd) : undefined;
+    const repo = input.cwd ? this.#repos.info(input.cwd) : undefined;
     const result = store.tx(() => {
       let existing = input.sessionId ? this.bySession(input.tool, input.sessionId) : undefined;
       let refused: AgentRow | undefined;
@@ -158,7 +140,7 @@ export class Registry {
         delete input.sessionId;
       }
       if (!existing && input.pid) existing = this.byLivePid(input.tool, input.pid);
-      if (!existing && input.pid) existing = this.#runAncestor(input.tool, input.pid);
+      if (!existing && input.pid) existing = runAncestor(this.#ctx.store, input.tool, input.pid);
       if (refused && !input.chain && existing?.id !== refused.id)
         this.#warnClaim(refused, input.pid);
       const project = input.cwd
@@ -166,23 +148,28 @@ export class Registry {
         : undefined;
       const place = repo?.root ?? input.cwd;
       const auto = (freeOnly = false) =>
-        this.#autoName(input.tool, project ?? "agent", repo?.branch, place, model, freeOnly);
+        this.#names.autoName(input.tool, project ?? "agent", repo?.branch, place, model, freeOnly);
 
       if (existing) {
         const resumed = !isLive(existing);
         this.#update(existing, input, repo, project, now);
         if (input.name && input.name !== existing.name) this.rename(existing.id, input.name);
-        else if (!input.name && this.#legacy(existing)) this.#renameAuto(existing, auto(true).name);
+        else if (!input.name && this.#names.legacy(existing))
+          this.#names.renameAuto(existing, auto(true).name);
         return { id: existing.id, created: false, resumed };
       }
 
-      let chosen = input.name ? this.#claimUserName(input.name) : auto();
+      let chosen = input.name ? this.#names.claimUserName(input.name) : auto();
       if (!input.name && !chosen.takeover) {
         // Earlier versions named a tool's first session just `codex`: that agent's mail passes
         // to a new session in the same place, which then gets the new name (the old one stays
         // an alias).
         const legacy = this.byName(slugify(input.tool, 16));
-        if (legacy && this.#legacy(legacy) && this.#inheritable(legacy, input.tool, place))
+        if (
+          legacy &&
+          this.#names.legacy(legacy) &&
+          this.#names.inheritable(legacy, input.tool, place)
+        )
           chosen = { name: chosen.name, takeover: legacy };
       }
       if (chosen.takeover) {
@@ -206,7 +193,8 @@ export class Registry {
           );
         }
         this.#update(chosen.takeover, { ...input, name: undefined }, repo, project, now, true);
-        if (chosen.takeover.name !== chosen.name) this.#renameAuto(chosen.takeover, chosen.name);
+        if (chosen.takeover.name !== chosen.name)
+          this.#names.renameAuto(chosen.takeover, chosen.name);
         return { id: chosen.takeover.id, created: false, resumed: true };
       }
       const id = ulid();
@@ -255,46 +243,16 @@ export class Registry {
   }
 
   /**
-   * Up to 4 `git` runs: request paths read them ahead (warmRepo), so this only blocks for a
-   * folder never read (callers outside a request). An older answer is used while a new one is read.
-   */
-  #repoInfo(cwd: string): RepoInfo {
-    const hit = this.#repos.get(cwd);
-    if (hit) {
-      if (Date.now() - hit.at >= REPO_TTL_MS) void this.warmRepo(cwd, true);
-      return hit.info;
-    }
-    const info = repoInfo(cwd);
-    this.#remember(cwd, info);
-    return info;
-  }
-
-  #remember(cwd: string, info: RepoInfo): void {
-    if (this.#repos.size > 500) this.#repos.delete(this.#repos.keys().next().value as string);
-    this.#repos.delete(cwd);
-    this.#repos.set(cwd, { at: Date.now(), info });
-  }
-
-  /**
    * Reads `cwd`'s repo ahead of a registration without blocking the daemon (`refresh`: unless
    * read within the last minute; else only if never read).
    */
   warmRepo(cwd: string, refresh: boolean): Promise<void> {
-    const hit = this.#repos.get(cwd);
-    if (hit && (!refresh || Date.now() - hit.at < REPO_TTL_MS)) return Promise.resolve();
-    let reading = this.#reading.get(cwd);
-    if (!reading) {
-      reading = repoInfoAsync(cwd)
-        .then((info) => this.#remember(cwd, info))
-        .finally(() => this.#reading.delete(cwd));
-      this.#reading.set(cwd, reading);
-    }
-    return reading;
+    return this.#repos.warm(cwd, refresh);
   }
 
   /** Whether `cwd` is the place (git repo, else folder) `row` was registered in. */
   samePlace(row: AgentRow, cwd: string | undefined): boolean {
-    const place = cwd ? (this.#repoInfo(cwd).root ?? cwd) : undefined;
+    const place = cwd ? (this.#repos.info(cwd).root ?? cwd) : undefined;
     return !!place && (row.repo_root ?? row.cwd ?? undefined) === place;
   }
 
@@ -339,22 +297,6 @@ export class Registry {
       JSON.stringify(adapter),
       now,
       row.id,
-    );
-  }
-
-  /**
-   * A process started by a headless run (a CLI that re-executes its native binary) belongs to
-   * that run's agent, so its hooks don't register a second agent.
-   */
-  #runAncestor(tool: string, pid: number): AgentRow | undefined {
-    const rows = this.#ctx.store.all<AgentRow>(
-      `SELECT * FROM agents WHERE tool = ? AND state IN ('busy','idle') AND adapter LIKE '%"headlessRun"%'`,
-      tool,
-    );
-    if (rows.length === 0) return undefined;
-    const chain = ancestry(pid);
-    return rows.find((r) =>
-      chain.some((p) => p.pid === r.pid && (!r.pid_start || !p.start || p.start === r.pid_start)),
     );
   }
 
@@ -407,11 +349,7 @@ export class Registry {
 
   /** A free name for a spawned agent: `<tool>-<folder>`, numbered when taken (never a takeover). */
   freeName(tool: string, cwd: string): string {
-    const base = clipName(`${slugify(tool, 16)}-${slugify(basename(cwd) || "agent", 40)}`);
-    for (const name of [base, ...Array.from({ length: 98 }, (_, i) => `${base}-${i + 2}`)]) {
-      if (!this.resolveName(name)) return name;
-    }
-    return `${base}-${ulid().slice(-6).toLowerCase()}`;
+    return this.#names.freeName(tool, cwd);
   }
 
   /** Model and session title can change mid-session; they never rename the agent. */
@@ -432,122 +370,9 @@ export class Registry {
     return agent;
   }
 
-  /**
-   * Names say what and where: `<tool>-<project>` (`codex-api`), never the bare tool name, which
-   * stops meaning anything once a second session starts. Another live session in the same
-   * project adds its branch (`codex-api-feat-login`), then its model family when that tells them
-   * apart (`claude-api-sonnet`), then a number. A new session in the same place (git repo, else
-   * working directory) takes over an offline agent's name with the mail waiting for it; a
-   * session elsewhere never does, so one project's messages never reach another's.
-   */
-  #autoName(
-    tool: string,
-    project: string,
-    branch: string | undefined,
-    place: string | undefined,
-    model: string | undefined,
-    freeOnly: boolean,
-  ): { name: string; takeover?: AgentRow } {
-    const base = clipName(`${slugify(tool, 16)}-${slugify(project, 40)}`);
-    const byBranch =
-      branch && !DEFAULT_BRANCHES.includes(branch)
-        ? clipName(`${base}-${slugify(branch, 24)}`)
-        : undefined;
-    const last = byBranch ?? base;
-    const family = model ? modelFamily(model) : undefined;
-    const holder = this.byName(last);
-    const qualified =
-      family && holder && (holder.model ? modelFamily(holder.model) : undefined) !== family
-        ? clipName(`${last}-${slugify(family, 16)}`)
-        : undefined;
-    const numbered = Array.from({ length: 98 }, (_, i) => `${clipName(last)}-${i + 2}`);
-    for (const name of [base, byBranch, qualified, ...numbered]) {
-      if (!name) continue;
-      const row = this.byName(name);
-      if (!row) return { name };
-      if (!freeOnly && this.#inheritable(row, tool, place)) return { name, takeover: row };
-    }
-    return { name: `${clipName(base)}-${ulid().slice(-6).toLowerCase()}` };
-  }
-
-  /**
-   * An offline agent's name (and queued mail) passes only to a session in the same place.
-   * Folder names are not unique (~/work/api, ~/oss/api), and an unknown place never matches.
-   */
-  #inheritable(row: AgentRow, tool: string, place: string | undefined): boolean {
-    return (
-      !isLive(row) &&
-      row.tool === tool &&
-      row.name_source === "auto" &&
-      !!place &&
-      (row.repo_root ?? row.cwd ?? undefined) === place
-    );
-  }
-
-  /** Named by an earlier version: just the tool (`codex`). */
-  #legacy(row: AgentRow): boolean {
-    return row.name_source === "auto" && row.name === slugify(row.tool, 16);
-  }
-
-  /** A new automatic name; the old one stays an alias, so addresses people copied still work. */
-  #renameAuto(row: AgentRow, name: string): void {
-    const { store } = this.#ctx;
-    store.run("UPDATE agents SET name = ? WHERE id = ?", name, row.id);
-    store.run("DELETE FROM agent_aliases WHERE name = ?", name);
-    store.run(
-      "INSERT OR REPLACE INTO agent_aliases (name, agent_id, created_at) VALUES (?, ?, ?)",
-      row.name,
-      row.id,
-      iso(this.#ctx.now()),
-    );
-  }
-
-  #claimUserName(raw: string): { name: string; takeover?: AgentRow } {
-    const name = raw.trim().toLowerCase();
-    if (!NAME_RE.test(name)) throw invalid(`invalid agent name "${raw}"`);
-    const row = this.byName(name);
-    if (!row) return { name };
-    if (isLive(row)) {
-      throw new AgentLinkError("name_taken", `name "${name}" is used by a running agent`, 409);
-    }
-    return { name, takeover: row };
-  }
-
   /** Renames an agent. Taking a name held by an offline agent inherits its queued mail. */
   rename(agentId: string, raw: string): AgentRow {
-    const name = raw.trim().toLowerCase();
-    if (!NAME_RE.test(name)) throw invalid(`invalid agent name "${raw}"`);
-    const { store } = this.#ctx;
-    store.tx(() => {
-      const holder = this.byName(name);
-      if (holder && holder.id !== agentId) {
-        if (isLive(holder)) {
-          throw new AgentLinkError("name_taken", `name "${name}" is used by a running agent`, 409);
-        }
-        store.run(
-          "UPDATE deliveries SET to_agent_id = ?, to_addr = ? WHERE to_agent_id = ? AND state IN ('queued','delivered','held')",
-          agentId,
-          name,
-          holder.id,
-        );
-        store.run(
-          "UPDATE agents SET name = ? WHERE id = ?",
-          `${name}-prev-${holder.id.slice(-4).toLowerCase()}`,
-          holder.id,
-        );
-      }
-      const before = this.byId(agentId);
-      store.run("UPDATE agents SET name = ?, name_source = 'user' WHERE id = ?", name, agentId);
-      store.run("DELETE FROM agent_aliases WHERE name = ?", name);
-      if (before && before.name !== name) {
-        store.run(
-          "INSERT OR REPLACE INTO agent_aliases (name, agent_id, created_at) VALUES (?, ?, ?)",
-          before.name,
-          agentId,
-          new Date().toISOString(),
-        );
-      }
-    });
+    this.#names.rename(agentId, raw);
     const agent = this.byId(agentId);
     if (!agent) throw notFound(`agent ${agentId}`);
     this.#emit(agent);
@@ -575,24 +400,12 @@ export class Registry {
 
   /** An agent by its current name, or by a name it had before a rename. */
   resolveName(name: string): { agent: AgentRow; renamedFrom?: string } | undefined {
-    const current = this.byName(name);
-    if (current) return { agent: current };
-    const alias = this.#ctx.store.get<{ agent_id: string }>(
-      "SELECT agent_id FROM agent_aliases WHERE name = ?",
-      name.trim().toLowerCase(),
-    );
-    const agent = alias ? this.byId(alias.agent_id) : undefined;
-    return agent ? { agent, renamedFrom: name } : undefined;
+    return this.#names.resolveName(name);
   }
 
   /** Names an agent had before renames (newest first). */
   aliasesOf(agentId: string): string[] {
-    return this.#ctx.store
-      .all<{ name: string }>(
-        "SELECT name FROM agent_aliases WHERE agent_id = ? ORDER BY created_at DESC LIMIT 5",
-        agentId,
-      )
-      .map((r) => r.name);
+    return this.#names.aliasesOf(agentId);
   }
 
   /** Re-checks a live agent's process right away (instead of waiting for the next sweep). */
@@ -673,57 +486,8 @@ export class Registry {
   }
 
   /** Maps a CLI/MCP caller to the agent it runs inside (nearest registered ancestor). */
-  /**
-   * Which agent is calling. With a verified caller, identity comes only from the process tree:
-   * `--as` is for humans acting for a hook-less agent, and AGENTLINK_AGENT must match the tree.
-   */
   resolveCaller(caller: CallerInfo): AgentRow | undefined {
-    const fromTree = this.#fromChain(caller.chain);
-    if (caller.verified) {
-      if (caller.as) {
-        const target = this.resolveName(caller.as)?.agent ?? this.require(caller.as);
-        // --as is for a person acting for a hook-less agent: a terminal, not some background process.
-        if (!fromTree && !caller.tty) {
-          throw new AgentLinkError(
-            "forbidden",
-            "--as works only from a terminal (a person acting for a hook-less agent)",
-            403,
-          );
-        }
-        if (fromTree && fromTree.id !== target.id) {
-          throw new AgentLinkError(
-            "forbidden",
-            `an agent cannot act as another agent (you are ${fromTree.name})`,
-            403,
-          );
-        }
-        return target;
-      }
-      return fromTree;
-    }
-    if (caller.as) return this.require(caller.as);
-    if (caller.envAgent) {
-      const agent = this.byId(caller.envAgent) ?? this.byName(caller.envAgent);
-      if (agent) return agent;
-    }
-    return fromTree;
-  }
-
-  #fromChain(chain: CallerInfo["chain"]): AgentRow | undefined {
-    const caller = { chain };
-    const pids = caller.chain.map((p) => p.pid).filter((p) => Number.isInteger(p) && p > 1);
-    if (pids.length === 0) return undefined;
-    const rows = this.#ctx.store.all<AgentRow>(
-      `SELECT * FROM agents WHERE pid IN (${pids.map(() => "?").join(",")}) ORDER BY last_seen_at DESC`,
-      ...pids,
-    );
-    for (const proc of caller.chain) {
-      const match = rows.find(
-        (r) => r.pid === proc.pid && (!r.pid_start || !proc.start || r.pid_start === proc.start),
-      );
-      if (match) return match;
-    }
-    return undefined;
+    return identifyCaller(this.#ctx.store, this, caller);
   }
 
   /** Marks agents whose process died as offline; prunes long-gone auto-named agents. */
@@ -749,45 +513,4 @@ export class Registry {
   #emit(agent: AgentRow): void {
     this.#ctx.events.publish({ type: "agent", agent: agentView(agent) });
   }
-}
-
-export function agentView(a: AgentRow): Record<string, unknown> {
-  const adapter = parseJson<Record<string, unknown>>(a.adapter, {});
-  const host = hostname();
-  const dir = a.cwd ? homeShort(a.cwd) : null;
-  return {
-    id: a.id,
-    name: a.name,
-    tool: a.tool,
-    harness: toolLabel(a.tool),
-    model: a.model,
-    modelShort: a.model ? modelShort(a.model) : null,
-    title: a.title,
-    project: a.project,
-    dir,
-    host,
-    tag: sessionTag(host, a.tool, a.session_id ?? a.id),
-    identity: identityLine({
-      name: a.name,
-      harness: toolLabel(a.tool),
-      model: a.model,
-      dir,
-      branch: a.branch,
-      title: a.title,
-      host,
-    }),
-    state: a.state,
-    stateAt: a.state_at,
-    lastSeenAt: a.last_seen_at,
-    sessionId: a.session_id,
-    pid: a.pid,
-    cwd: a.cwd,
-    repo: a.repo_remote ?? a.repo_root,
-    branch: a.branch,
-    status: a.status_text,
-    muted: a.muted === 1,
-    capabilities: parseJson(a.capabilities, {}),
-    tmux: typeof adapter.tmuxPane === "string" ? adapter.tmuxPane : undefined,
-    local: true,
-  };
 }
