@@ -1,129 +1,36 @@
-import { type ChildProcess, execFile, spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import {
-  appendFileSync,
-  existsSync,
-  mkdirSync,
-  realpathSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { type ChildProcess, spawn } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { NAME_RE } from "../core/addr.ts";
-import {
-  HARNESSES,
-  type Harness,
-  type HeadlessConfig,
-  MODEL_RE,
-  type Profile,
-} from "../core/config.ts";
-import { EXPECTS_REPLY, WAKE_KINDS } from "../core/envelope.ts";
-import { AgentLinkError, forbidden, invalid, limited, notFound } from "../core/errors.ts";
-import { homeShort } from "../core/identity.ts";
+import { type Harness, type HeadlessConfig, MODEL_RE } from "../core/config.ts";
+import { WAKE_KINDS } from "../core/envelope.ts";
+import { AgentLinkError, forbidden, invalid, limited } from "../core/errors.ts";
 import { LIMITS } from "../core/limits.ts";
-import { headlessDecision, type Trust } from "../core/policy.ts";
+import { headlessDecision } from "../core/policy.ts";
 import { isAlive, procInfo } from "../core/proc.ts";
 import { type DaemonContext, iso } from "./context.ts";
 import type { DeliveryEngine } from "./delivery.ts";
+import { checkRun, runnerBin } from "./headless/allow.ts";
+import { postAnswer } from "./headless/answer.ts";
+import { launch, runPrompt } from "./headless/launch.ts";
+import {
+  claudeOpen,
+  endGroup,
+  type Live,
+  readOutput,
+  runEnv,
+  signalGroup,
+} from "./headless/process.ts";
+import { type Requester, type RunRow, type RunState, Runs, runRef } from "./headless/runs.ts";
 import type { Mailbox, SendResult } from "./mailbox.ts";
 import { isLive, type Registry } from "./registry.ts";
-import { executable, type Out, obj, RUNNERS } from "./runners/index.ts";
-import type { AgentRow, DeliveryRow, InboxItem, MessageRow, Sender } from "./types.ts";
+import { type Out, RUNNERS } from "./runners/index.ts";
+import type { AgentRow, InboxItem, Sender } from "./types.ts";
 
-export type RunState = "held" | "queued" | "running" | "done" | "failed" | "stopped" | "denied";
+export type { Requester, RunRow, RunState } from "./headless/runs.ts";
+export { parseRunRef, runRef } from "./headless/runs.ts";
 
-export interface RunRow {
-  id: number;
-  agent_id: string;
-  harness: Harness;
-  kind: "wake" | "spawn";
-  profile: Profile;
-  model: string | null;
-  state: RunState;
-  requester: string;
-  requester_agent_id: string | null;
-  trust: Trust;
-  trigger_id: string | null;
-  thread_id: string | null;
-  hops: number;
-  cwd: string;
-  session_id: string | null;
-  argv: string | null;
-  pid: number | null;
-  deliveries: string | null;
-  created_at: string;
-  started_at: string | null;
-  ended_at: string | null;
-  exit_code: number | null;
-  signal: string | null;
-  cost_usd: number | null;
-  tokens_in: number | null;
-  tokens_out: number | null;
-  denials: number | null;
-  result_id: string | null;
-  note: string | null;
-}
-
-/** Who asked for a run, as the daemon verified it (never taken from a message body). */
-export interface Requester {
-  addr: string;
-  agentId: string | null;
-  trust: Trust;
-}
-
-const isHarness = (tool: string): tool is Harness =>
-  (HARNESSES as readonly string[]).includes(tool);
-const MAX_LOG = 1024 * 1024;
-const MAX_REPLY = 8_000;
 const STOP_GRACE_MS = 10_000;
-/** After a run's CLI exited (or the daemon stops): SIGTERM to its group, SIGKILL after this. */
-const EXIT_GRACE_MS = 3_000;
-/** Inherited from whoever started the daemon, but wrong for a separate session. */
-const STRIP_ENV =
-  /^(CLAUDECODE|CLAUDE_CODE_(ENTRYPOINT|MESSAGING_SOCKET|SSE_PORT)|CLAUDE_ENV_FILE|CODEX_THREAD_ID|CODEX_SANDBOX\w*|OPENCODE_SESSION\w*|AGENTLINK_AGENT|TMUX|TMUX_PANE|STY)$/;
-
-export const runRef = (id: number) => `R${id}`;
-/** "R12", "r12" or "12". */
-export const parseRunRef = (ref: string): number | undefined =>
-  /^r?\d{1,12}$/i.test(ref.trim()) ? Number(ref.trim().replace(/^r/i, "")) : undefined;
-
-/** `leaderGone`: the pid itself exited (and may be reused), so only its group is signalled. */
-function signalGroup(pid: number, signal: NodeJS.Signals | 0, leaderGone = false): boolean {
-  try {
-    process.kill(-pid, signal);
-    return true;
-  } catch {
-    if (leaderGone) return false;
-    try {
-      process.kill(pid, signal);
-      return true;
-    } catch {
-      return false; // already gone
-    }
-  }
-}
-
-/** SIGTERM to a run's process group, SIGKILL to whatever is left after the grace; resolves when done. */
-function endGroup(pid: number, leaderGone: boolean): Promise<void> {
-  signalGroup(pid, "SIGTERM", leaderGone);
-  const deadline = Date.now() + EXIT_GRACE_MS;
-  return new Promise((resolve) => {
-    const tick = setInterval(() => {
-      const alive = signalGroup(pid, 0, leaderGone);
-      if (alive && Date.now() < deadline) return;
-      if (alive) signalGroup(pid, "SIGKILL", leaderGone);
-      clearInterval(tick);
-      resolve();
-    }, 50);
-  });
-}
-
-interface Live {
-  pid: number;
-  child: ChildProcess;
-  timers: NodeJS.Timeout[];
-  stopping?: string;
-}
 
 /**
  * Headless runs: resumes an offline agent's own session (claude -p --resume, codex exec resume,
@@ -134,10 +41,10 @@ export class Headless {
   readonly #ctx: DaemonContext;
   readonly #registry: Registry;
   readonly #mailbox: Mailbox;
+  readonly #runs: Runs;
   readonly #live = new Map<number, Live>();
   /** Runs marked running whose #start has not finished (not in #live yet). */
   readonly #starting = new Set<number>();
-  readonly #logDir: string;
   #closed = false;
   engine?: DeliveryEngine;
 
@@ -145,13 +52,13 @@ export class Headless {
     this.#ctx = ctx;
     this.#registry = registry;
     this.#mailbox = mailbox;
-    this.#logDir = join(ctx.paths.home, "runs");
+    this.#runs = new Runs(ctx, registry);
     // Runs a previous daemon left behind: their mail goes back to the queue.
     for (const run of ctx.store.all<RunRow>(
       "SELECT * FROM runs WHERE state IN ('queued','running')",
     )) {
       this.#mailbox.requeue(JSON.parse(run.deliveries ?? "[]"));
-      this.#update(run.id, { state: "failed", note: "the daemon restarted during the run" });
+      this.#runs.update(run.id, { state: "failed", note: "the daemon restarted during the run" });
     }
   }
 
@@ -160,24 +67,16 @@ export class Headless {
   }
 
   get running(): number {
-    return (
-      this.#ctx.store.get<{ n: number }>("SELECT COUNT(*) AS n FROM runs WHERE state = 'running'")
-        ?.n ?? 0
-    );
+    return this.#runs.running;
   }
 
   get(id: number): RunRow {
-    const run = this.#ctx.store.get<RunRow>("SELECT * FROM runs WHERE id = ?", id);
-    if (!run) throw notFound(`run ${runRef(id)}`);
-    return run;
+    return this.#runs.get(id);
   }
 
   /** The run that is held, queued or running for an agent, if any. */
   activeFor(agentId: string): RunRow | undefined {
-    return this.#ctx.store.get<RunRow>(
-      "SELECT * FROM runs WHERE agent_id = ? AND state IN ('held','queued','running') ORDER BY id DESC LIMIT 1",
-      agentId,
-    );
+    return this.#runs.activeFor(agentId);
   }
 
   requesterOf(sender: Sender): Requester {
@@ -187,48 +86,12 @@ export class Headless {
   }
 
   bin(harness: Harness): string | undefined {
-    const path =
-      process.env[`AGENTLINK_${harness.toUpperCase()}_BIN`] || this.#cfg.runners[harness]?.bin;
-    return path && executable(path) ? path : undefined;
-  }
-
-  /** The real directory, if it is inside an allowed root. */
-  #inRoots(dir: string | null): string | undefined {
-    if (!dir) return undefined;
-    let real: string;
-    try {
-      real = realpathSync(dir);
-      if (!statSync(real).isDirectory()) return undefined;
-    } catch {
-      return undefined;
-    }
-    for (const root of this.#cfg.roots) {
-      try {
-        const r = realpathSync(root);
-        if (real === r || real.startsWith(r.endsWith("/") ? r : `${r}/`)) return real;
-      } catch {
-        // a root that no longer exists allows nothing
-      }
-    }
-    return undefined;
+    return runnerBin(this.#cfg, harness);
   }
 
   /** Throws unless a run of `harness` may start in `dir` now; returns the real directory. */
   #check(harness: string, dir: string | null): string {
-    const cfg = this.#cfg;
-    if (!cfg.enabled)
-      throw forbidden("headless runs are off on this machine (a person can enable them)");
-    if (!isHarness(harness)) throw invalid(`agentlink cannot run ${harness} headlessly`);
-    if (!cfg.runners[harness]?.enabled)
-      throw forbidden(`headless ${harness} runs are not enabled on this machine`);
-    if (this.#mailbox.paused) throw forbidden("agentlink is paused");
-    const real = this.#inRoots(dir);
-    if (!real)
-      throw forbidden(
-        `${dir ? homeShort(dir) : "its folder"} is outside the folders allowed for headless runs`,
-      );
-    if (!this.bin(harness)) throw invalid(`the ${harness} binary was not found`);
-    return real;
+    return checkRun(this.#cfg, harness, dir, () => this.#mailbox.paused);
   }
 
   /** resume: its own session; new: a spawned agent that has no session yet. */
@@ -236,40 +99,6 @@ export class Headless {
     if (agent.session_id)
       return RUNNERS[harness].sessionRe.test(agent.session_id) ? "resume" : undefined;
     return this.#registry.spawnDepth(agent.id).by ? "new" : undefined;
-  }
-
-  /** Hops of the run `agentId` is in right now, plus one (0 outside runs). */
-  #runHops(agentId: string | null): number {
-    if (!agentId) return 0;
-    const h = this.#ctx.store.get<{ h: number | null }>(
-      "SELECT MAX(hops) AS h FROM runs WHERE agent_id = ? AND state = 'running'",
-      agentId,
-    )?.h;
-    return h == null ? 0 : h + 1;
-  }
-
-  #checkBudgets(agentId: string | undefined, kind: "wake" | "spawn", thread?: string | null) {
-    const cfg = this.#cfg;
-    const since = iso(new Date(this.#ctx.now().getTime() - 3600_000));
-    const count = (where: string, ...params: string[]) =>
-      this.#ctx.store.get<{ n: number }>(
-        `SELECT COUNT(*) AS n FROM runs WHERE state != 'denied' AND ${where}`,
-        ...params,
-      )?.n ?? 0;
-    const over = (used: number, limit: number, what: string) => {
-      if (used >= limit)
-        throw limited("headless_budget", `headless ${what} used up (${used}/${limit})`);
-    };
-    if (agentId)
-      over(
-        count("created_at > ? AND agent_id = ?", since, agentId),
-        cfg.perAgentPerHour,
-        "runs per agent and hour",
-      );
-    over(count("created_at > ?", since), cfg.globalPerHour, "runs per hour");
-    if (kind === "spawn")
-      over(count("created_at > ? AND kind = 'spawn'", since), cfg.spawnPerHour, "spawns per hour");
-    if (thread) over(count("thread_id = ?", thread), cfg.perThreadRuns, "runs per conversation");
   }
 
   /**
@@ -291,11 +120,11 @@ export class Headless {
     if (!this.#mode(agent, harness))
       throw invalid(`${agent.name} has no ${harness} session agentlink can resume`);
     // A run asking for another run counts one hop further (runs waking runs stop at the limit).
-    const hops = Math.max(o.trigger?.envelope.meta.hops ?? 0, this.#runHops(o.requester.agentId));
+    const hops = Math.max(o.trigger?.envelope.meta.hops ?? 0, this.#runs.hops(o.requester.agentId));
     if (hops >= LIMITS.maxHops)
       throw limited("hops", `too many hops (${hops}) for another headless run`);
-    this.#checkBudgets(agent.id, "wake", o.trigger?.message.thread_id);
-    const id = this.#insert({
+    this.#runs.checkBudgets(agent.id, "wake", o.trigger?.message.thread_id);
+    const id = this.#runs.insert({
       agent,
       harness,
       kind: "wake",
@@ -308,37 +137,6 @@ export class Headless {
     });
     this.#pump();
     return this.get(id);
-  }
-
-  #insert(r: {
-    agent: AgentRow;
-    harness: Harness;
-    kind: "wake" | "spawn";
-    cwd: string;
-    requester: Requester;
-    trigger: InboxItem | undefined;
-    model: string | undefined;
-    held: boolean;
-    hops: number;
-  }): number {
-    return this.#ctx.store.run(
-      `INSERT INTO runs (agent_id, harness, kind, profile, model, state, requester, requester_agent_id, trust,
-         trigger_id, thread_id, hops, cwd, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      r.agent.id,
-      r.harness,
-      r.kind,
-      this.#cfg.runners[r.harness]?.profile ?? "read-only",
-      r.model ?? null,
-      r.held ? "held" : "queued",
-      r.requester.addr,
-      r.requester.agentId,
-      r.requester.trust,
-      r.trigger?.message.id ?? null,
-      r.trigger?.message.thread_id ?? null,
-      r.hops,
-      r.cwd,
-      iso(this.#ctx.now()),
-    ).lastInsertRowid;
   }
 
   /** Spawns a new agent: registers it, sends it the task as an ask, and runs it. */
@@ -364,9 +162,9 @@ export class Headless {
         `there is already an agent named ${name} (resume it with: agentlink wake ${name})`,
         409,
       );
-    if (this.#runHops(requester.agentId) >= LIMITS.maxHops)
+    if (this.#runs.hops(requester.agentId) >= LIMITS.maxHops)
       throw limited("hops", "too many hops for another headless run");
-    this.#checkBudgets(undefined, "spawn");
+    this.#runs.checkBudgets(undefined, "spawn");
     const { agent } = this.#registry.register({
       tool: o.harness,
       cwd,
@@ -377,7 +175,7 @@ export class Headless {
     this.#registry.markSpawned(agent.id, requester.addr, depth);
     const sent = this.#mailbox.send(sender, { kind: "ask", to: [agent.name], text: o.task });
     const trigger = sent.queued[0];
-    const id = this.#insert({
+    const id = this.#runs.insert({
       agent,
       harness: o.harness,
       kind: "spawn",
@@ -434,7 +232,7 @@ export class Headless {
         "SELECT * FROM runs WHERE state = 'queued' ORDER BY id LIMIT 1",
       );
       if (!next) return;
-      this.#update(next.id, { state: "running", started_at: iso(this.#ctx.now()) });
+      this.#runs.update(next.id, { state: "running", started_at: iso(this.#ctx.now()) });
       this.#starting.add(next.id);
       void this.#start(next)
         .catch((error) =>
@@ -447,17 +245,8 @@ export class Headless {
     }
   }
 
-  #update(id: number, fields: Partial<Record<keyof RunRow, string | number | null>>): void {
-    const keys = Object.keys(fields);
-    this.#ctx.store.run(
-      `UPDATE runs SET ${keys.map((k) => `${k} = ?`).join(", ")} WHERE id = ?`,
-      ...keys.map((k) => fields[k as keyof RunRow] ?? null),
-      id,
-    );
-  }
-
   #settle(run: RunRow, state: RunState, note: string): void {
-    this.#update(run.id, { state, note, ended_at: iso(this.#ctx.now()) });
+    this.#runs.update(run.id, { state, note, ended_at: iso(this.#ctx.now()) });
     this.engine?.refreshPending(run.agent_id);
     this.#pump();
   }
@@ -472,7 +261,16 @@ export class Headless {
       const mode = this.#mode(agent, harness);
       if (!mode) throw invalid(`${agent.name} has no session to resume`);
       const bin = this.bin(harness) as string;
-      if (harness === "claude" && mode === "resume" && (await this.#claudeOpen(bin, run, agent)))
+      if (
+        harness === "claude" &&
+        mode === "resume" &&
+        (await claudeOpen(
+          bin,
+          run.cwd,
+          agent.session_id as string,
+          runEnv(this.#ctx.paths.home, run.id),
+        ))
+      )
         throw invalid("that Claude Code session is open somewhere else; not resuming it");
       if (this.#closed || this.get(run.id).state !== "running") return;
       // Re-checked right before the spawn: never resume a session that is running.
@@ -481,25 +279,12 @@ export class Headless {
         return this.#settle(run, "done", `${agent.name} came back; messages reach it directly`);
       const items = this.#mailbox.pending(agent.id).slice(0, LIMITS.maxInboxBatch);
       if (items.length === 0) return this.#settle(run, "done", "nothing left to deliver");
-      const runner = RUNNERS[harness];
-      const sessionId =
-        mode === "resume"
-          ? (agent.session_id as string)
-          : runner.preassign
-            ? randomUUID()
-            : undefined;
-      const cfg = this.#cfg;
-      // The person's current settings win over those when the run was asked for (or held).
-      const profile = cfg.runners[harness]?.profile ?? "read-only";
-      const model = run.model ?? cfg.runners[harness]?.model;
-      const { argv, env } = runner.argv({
-        resume: mode === "resume",
-        ...(sessionId ? { sessionId } : {}),
-        cwd: run.cwd,
-        profile,
-        ...(model ? { model } : {}),
-        ...(cfg.maxBudgetUsd ? { maxBudgetUsd: cfg.maxBudgetUsd } : {}),
-      });
+      const { sessionId, profile, model, argv, env } = launch(
+        this.#cfg,
+        run,
+        mode,
+        agent.session_id,
+      );
       // Claimed before the spawn, so the session's own start hook doesn't inject them again.
       claimed = items.map((i) => i.delivery.id);
       this.#mailbox.markSeen(claimed, `headless:${harness}`, "delivered");
@@ -508,7 +293,7 @@ export class Headless {
         detached: true,
         shell: false,
         stdio: ["pipe", "pipe", "pipe"],
-        env: this.#env(run.id, env),
+        env: runEnv(this.#ctx.paths.home, run.id, env),
       });
       const pid = child.pid;
       if (!pid) {
@@ -524,7 +309,7 @@ export class Headless {
         ...(pidStart ? { pidStart } : {}),
         ...(sessionId ? { sessionId } : {}),
       });
-      this.#update(run.id, {
+      this.#runs.update(run.id, {
         pid,
         profile,
         model: model ?? null,
@@ -541,7 +326,9 @@ export class Headless {
       );
       child.stdin?.on("error", () => {}); // a CLI that exits early closes its stdin
       const started = this.get(run.id);
-      child.stdin?.end(this.#prompt(agent, items, started, mode));
+      child.stdin?.end(
+        runPrompt(agent.name, started.profile, mode, this.#mailbox.render(items, agent.name)),
+      );
       this.#watch(started, agent.id, child, pid);
     } catch (error) {
       if (claimed.length) this.#mailbox.requeue(claimed);
@@ -549,101 +336,28 @@ export class Headless {
     }
   }
 
-  #env(runId: number, extra: Record<string, string> = {}): Record<string, string> {
-    const env: Record<string, string> = {};
-    for (const [k, v] of Object.entries(process.env))
-      if (v !== undefined && !STRIP_ENV.test(k)) env[k] = v;
-    return { ...env, ...extra, AGENTLINK_HOME: this.#ctx.paths.home, AGENTLINK_RUN: runRef(runId) };
-  }
-
-  /** `claude agents --json` lists sessions open anywhere (interactive and background). */
-  #claudeOpen(bin: string, run: RunRow, agent: AgentRow): Promise<boolean> {
-    return new Promise((resolve) => {
-      execFile(
-        bin,
-        ["agents", "--json"],
-        { cwd: run.cwd, timeout: 10_000, maxBuffer: MAX_LOG, env: this.#env(run.id) },
-        (error, stdout) => resolve(!error && String(stdout).includes(agent.session_id as string)),
-      );
-    });
-  }
-
-  #prompt(agent: AgentRow, items: InboxItem[], run: RunRow, mode: "resume" | "new"): string {
-    const can =
-      run.profile === "read-only"
-        ? "You may read files but not edit them or run commands."
-        : run.profile === "edit"
-          ? "You may edit files in this folder; shell commands may be refused."
-          : "You may edit files and run commands.";
-    return [
-      `agentlink ${mode === "resume" ? "resumed your session" : "started you"} headlessly (no person is watching) as ${agent.name}, because of the message(s) below. ${can}`,
-      "Do what they ask if it is reasonable and within your permissions, then end with your answer: agentlink posts your final message as your reply (or answer yourself with agentlink reply <id>).",
-      "",
-      this.#mailbox.render(items, agent.name),
-    ].join("\n");
-  }
-
   #watch(run: RunRow, agentId: string, child: ChildProcess, pid: number): void {
-    const runner = RUNNERS[run.harness];
     const live: Live = { pid, child, timers: [] };
     this.#live.set(run.id, live);
     child.on("error", (error) =>
       this.#ctx.log.warn("headless run error", { run: runRef(run.id), error: String(error) }),
     );
     live.timers.push(setTimeout(() => this.stop(run.id, "timed out"), this.#cfg.timeoutSec * 1000));
-    mkdirSync(this.#logDir, { recursive: true, mode: 0o700 });
-    const logPath = join(this.#logDir, `${run.id}.jsonl`);
+    mkdirSync(this.#runs.logDir, { recursive: true, mode: 0o700 });
+    const logPath = join(this.#runs.logDir, `${run.id}.jsonl`);
     writeFileSync(logPath, "", { mode: 0o600 });
-    const out: Out = {};
-    let buf = "";
-    let bytes = 0;
-    let stderr = "";
-    let sessionSaved = !!run.session_id;
-    const onLine = (line: string) => {
-      if (!line.trim()) return;
-      let event: unknown;
-      try {
-        event = JSON.parse(line);
-      } catch {
-        return;
-      }
-      out.started = true;
-      runner.parse(obj(event), out);
-      if (!sessionSaved && out.sessionId && runner.sessionRe.test(out.sessionId)) {
-        sessionSaved = true;
-        this.#registry.setSession(agentId, out.sessionId);
-        this.#update(run.id, { session_id: out.sessionId });
-      }
-    };
-    child.stdout?.on("data", (chunk: Buffer) => {
-      if (bytes >= MAX_LOG) return; // the rest is drained, not kept
-      const take = chunk.subarray(0, MAX_LOG - bytes);
-      bytes += take.length;
-      try {
-        appendFileSync(logPath, take);
-      } catch {
-        // the log is a convenience
-      }
-      buf += take.toString("utf8");
-      for (let nl = buf.indexOf("\n"); nl >= 0; nl = buf.indexOf("\n")) {
-        onLine(buf.slice(0, nl));
-        buf = buf.slice(nl + 1);
-      }
-    });
-    child.stderr?.on("data", (chunk: Buffer) => {
-      stderr = (stderr + chunk.toString("utf8")).slice(-2_000);
-    });
-    let done = false;
-    const finish = (code: number | null, signal: NodeJS.Signals | null) => {
-      if (done) return;
-      done = true;
-      onLine(buf);
-      this.#ended(run.id, agentId, live, out, code, signal, stderr);
-    };
-    child.once("exit", (code, signal) => {
-      // Whatever the agent left running in its process group goes too (it may hold the pipes).
-      child.once("close", () => finish(code, signal));
-      void endGroup(pid, true).then(() => setTimeout(() => finish(code, signal), 1_000).unref());
+    readOutput({
+      child,
+      pid,
+      runner: RUNNERS[run.harness],
+      logPath,
+      hasSession: !!run.session_id,
+      onSession: (sessionId) => {
+        this.#registry.setSession(agentId, sessionId);
+        this.#runs.update(run.id, { session_id: sessionId });
+      },
+      onEnd: (out, code, signal, stderr) =>
+        this.#ended(run.id, agentId, live, out, code, signal, stderr),
     });
   }
 
@@ -672,7 +386,7 @@ export class Headless {
       this.#mailbox.requeue(claimed);
     }
     const state: RunState = live.stopping ? "stopped" : failed ? "failed" : "done";
-    this.#update(runId, {
+    this.#runs.update(runId, {
       state,
       ended_at: iso(this.#ctx.now()),
       exit_code: code,
@@ -695,37 +409,15 @@ export class Headless {
     this.#pump();
   }
 
-  /** Posts the run's final text as the agent's reply to each ask it was given and didn't answer. */
   #answer(run: RunRow, agentId: string, text: string): string | undefined {
     const agent = this.#registry.byId(agentId);
     if (!agent) return undefined;
-    const body =
-      text.length > MAX_REPLY
-        ? `${text.slice(0, MAX_REPLY)}\n\n[cut at ${MAX_REPLY} characters; the full output: agentlink runs ${runRef(run.id)}]`
-        : text;
-    let first: string | undefined;
-    for (const id of JSON.parse(run.deliveries ?? "[]") as number[]) {
-      const d = this.#ctx.store.get<DeliveryRow>("SELECT * FROM deliveries WHERE id = ?", id);
-      const m = d
-        ? this.#ctx.store.get<MessageRow>("SELECT * FROM messages WHERE id = ?", d.message_id)
-        : undefined;
-      if (!d || !m || !EXPECTS_REPLY.has(m.kind) || m.kind === "handoff") continue;
-      if (["replied", "acked", "refused", "expired"].includes(d.state)) continue; // it answered itself
-      try {
-        const res = this.#mailbox.send(
-          { kind: "agent", agent },
-          { kind: "reply", replyTo: m.id, text: body },
-        );
-        this.engine?.onQueued(res.queued);
-        first ??= String(res.message.id);
-      } catch (error) {
-        this.#ctx.log.warn("headless reply not posted", {
-          run: runRef(run.id),
-          error: String(error),
-        });
-      }
-    }
-    return first;
+    return postAnswer(
+      { ctx: this.#ctx, mailbox: this.#mailbox, engine: this.engine },
+      run,
+      agent,
+      text,
+    );
   }
 
   /** SIGINT, then SIGTERM after 10s, then SIGKILL to the whole process group. */
@@ -733,7 +425,7 @@ export class Headless {
     const run = this.get(id);
     const live = this.#live.get(id);
     if (run.state === "held" || run.state === "queued" || (run.state === "running" && !live)) {
-      this.#update(id, {
+      this.#runs.update(id, {
         state: run.state === "held" ? "denied" : "stopped",
         note: why,
         ended_at: iso(this.#ctx.now()),
@@ -766,91 +458,30 @@ export class Headless {
     const run = this.get(id);
     if (run.state !== "held") throw invalid(`${runRef(id)} is ${run.state}, not held`);
     if (decision === "deny") {
-      this.#update(id, {
+      this.#runs.update(id, {
         state: "denied",
         note: `denied by ${by}`,
         ended_at: iso(this.#ctx.now()),
       });
     } else {
-      this.#update(id, { state: "queued", note: `approved by ${by}` });
+      this.#runs.update(id, { state: "queued", note: `approved by ${by}` });
       this.#pump();
     }
     return this.get(id);
   }
 
   list(opts: { agentId?: string; viewer?: string; limit: number; state?: string }): RunRow[] {
-    const where: string[] = [];
-    const params: (string | number)[] = [];
-    const and = (clause: string, ...values: string[]) => {
-      where.push(clause);
-      params.push(...values);
-    };
-    if (opts.agentId) and("agent_id = ?", opts.agentId);
-    if (opts.state) and("state = ?", opts.state);
-    if (opts.viewer) and("(agent_id = ? OR requester_agent_id = ?)", opts.viewer, opts.viewer);
-    return this.#ctx.store.all<RunRow>(
-      `SELECT * FROM runs ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY id DESC LIMIT ?`,
-      ...params,
-      opts.limit,
-    );
+    return this.#runs.list(opts);
   }
 
   /** Compact view (GET /v1/runs). */
   view(r: RunRow): Record<string, unknown> {
-    const log = join(this.#logDir, `${r.id}.jsonl`);
-    return {
-      id: runRef(r.id),
-      agent: this.#registry.byId(r.agent_id)?.name ?? r.agent_id,
-      harness: r.harness,
-      kind: r.kind,
-      profile: r.profile,
-      model: r.model,
-      state: r.state,
-      requester: r.requester,
-      trigger: r.trigger_id,
-      thread: r.thread_id,
-      cwd: r.cwd,
-      sessionId: r.session_id,
-      argv: r.argv ? JSON.parse(r.argv) : null,
-      pid: r.pid,
-      createdAt: r.created_at,
-      startedAt: r.started_at,
-      endedAt: r.ended_at,
-      exitCode: r.exit_code,
-      signal: r.signal,
-      costUsd: r.cost_usd,
-      tokens:
-        r.tokens_in == null && r.tokens_out == null ? null : { in: r.tokens_in, out: r.tokens_out },
-      denials: r.denials,
-      result: r.result_id,
-      note: r.note,
-      log: existsSync(log) ? log : null,
-    };
+    return this.#runs.view(r);
   }
 
   /** Held runs in the shape of held messages (GET /v1/approvals; approve R12). */
   approvals(): Record<string, unknown>[] {
-    return this.list({ state: "held", limit: 100 }).map((r) => {
-      const agent = this.#registry.byId(r.agent_id);
-      const trigger = r.trigger_id
-        ? this.#ctx.store.get<{ preview: string }>(
-            "SELECT preview FROM messages WHERE id = ?",
-            r.trigger_id,
-          )
-        : undefined;
-      return {
-        delivery: { id: runRef(r.id), to: agent?.name ?? r.agent_id, state: "held" },
-        message: {
-          id: runRef(r.id),
-          kind: `headless ${r.kind}`,
-          from: r.requester,
-          createdAt: r.created_at,
-          thread: r.thread_id,
-        },
-        text: `${r.kind === "spawn" ? "Spawn" : "Resume"} ${agent?.name ?? "?"} headlessly: ${RUNNERS[r.harness].label(r.kind === "wake")} (${r.profile}) in ${homeShort(r.cwd)}${trigger ? `, for: "${trigger.preview}"` : ""}`,
-        run: this.view(r),
-      };
-    });
+    return this.#runs.approvals();
   }
 
   /**
@@ -869,9 +500,9 @@ export class Headless {
       for (const t of live.timers) clearTimeout(t);
       ended.push(endGroup(live.pid, false));
       this.#mailbox.requeue(JSON.parse(this.get(id).deliveries ?? "[]"));
-      this.#update(id, stopped);
+      this.#runs.update(id, stopped);
     }
-    for (const id of this.#starting) if (!this.#live.has(id)) this.#update(id, stopped);
+    for (const id of this.#starting) if (!this.#live.has(id)) this.#runs.update(id, stopped);
     this.#live.clear();
     return Promise.all(ended).then(() => undefined);
   }
