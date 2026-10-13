@@ -209,6 +209,14 @@ describe("redact", () => {
     expect(scanSecrets(text).every((f) => !f.masked.includes("ABCDEFGHIJKLMNOP"))).toBe(true);
     expect(scanSecrets("nothing secret here")).toEqual([]);
   });
+  it("finds tokens and assignments to names that end in a secret word", () => {
+    const types = (s: string) => scanSecrets(s).map((f) => f.type);
+    expect(types("hf_abcdefghijklmnopqrstuvwxyz012345")).toContain("Hugging Face token");
+    expect(types("glpat-abcdefghij0123456789")).toContain("GitLab token");
+    expect(types("GITHUB_TOKEN=abcdefgh12345")).toContain("password assignment");
+    expect(types("DB_PASSWORD: hunter2hunter2")).toContain("password assignment");
+    expect(types("mytoken=abcdefgh12345")).toEqual([]);
+  });
   it("denies sensitive attachments", () => {
     for (const p of [".env", "a/.env.local", "id_ed25519", "server.pem", ".npmrc", "credentials"]) {
       expect(isDeniedAttachment(p)).toBe(true);

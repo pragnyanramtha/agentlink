@@ -289,6 +289,7 @@ export async function startDaemon(
   const expiry = setInterval(() => {
     try {
       mailbox.expireSweep();
+      engine.pruneWakeLog();
     } catch (error) {
       log.warn("expiry sweep failed", { error: String(error) });
     }

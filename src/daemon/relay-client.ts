@@ -265,9 +265,18 @@ export class RelayClient {
     clearInterval(this.#tick);
     clearTimeout(this.#pumpTimer);
     clearTimeout(this.#unknownTimer);
+    clearTimeout(this.#presenceTimer);
+    this.#presenceTimer = undefined;
     this.#unknownTimer = undefined;
     this.#flushAcks();
     this.#ws?.close();
+    this.#failStart(new Error("stopped before the relay answered"));
+  }
+
+  /** Settles a pending create/join `start()` with an error (no-op once welcomed). */
+  #failStart(error: Error): void {
+    this.#onWelcome?.(error);
+    this.#onWelcome = undefined;
   }
 
   #record(): SignedMember {
@@ -343,15 +352,21 @@ export class RelayClient {
         this.#stopped = true;
         return;
       }
-      setTimeout(() => this.#connect(), this.#backoff).unref();
+      if (this.#mode.kind !== "hello") {
+        // A create/join is not retried blindly: the relay may already have applied it.
+        this.#failStart(new Error(`the relay closed the connection (${code}) before answering`));
+        this.#stopped = true;
+        return;
+      }
+      const jitter = 0.5 + Math.random() / 2; // spread reconnects after a relay restart
+      setTimeout(() => this.#connect(), this.#backoff * jitter).unref();
       this.#backoff = Math.min(this.#backoff * 2, 30_000);
     });
     ws.on("error", (error) => {
       if (ws !== this.#ws) return;
       this.#ctx.log.debug("relay connection error", { error: String(error) });
       if (this.#mode.kind !== "hello") {
-        this.#onWelcome?.(new Error(`cannot reach relay ${this.#team.relay}: ${error.message}`));
-        this.#onWelcome = undefined;
+        this.#failStart(new Error(`cannot reach relay ${this.#team.relay}: ${error.message}`));
         this.#stopped = true;
       }
     });

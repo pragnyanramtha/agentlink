@@ -107,6 +107,7 @@ export async function runHook(
     if (res.stdout) process.stdout.write(res.stdout);
   } catch (error) {
     logHookError(paths, tool, event, error);
+    if (JSON_STDOUT_TOOLS.has(tool)) process.stdout.write("{}");
   }
   return 0;
 }

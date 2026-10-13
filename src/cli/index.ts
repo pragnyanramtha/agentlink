@@ -107,8 +107,12 @@ function fail(code: string, message: string, hint?: string): void {
 async function main(argv: string[]): Promise<number> {
   // Hooks run on every tool call: keep this path free of heavy imports.
   if (argv[0] === "hook" && !wantsHelp(argv)) {
-    const { runHook } = await import("./hook.ts");
-    return runHook(resolvePaths(), argv[1] ?? "generic", argv[2] ?? "", argv[3]);
+    try {
+      const { runHook } = await import("./hook.ts");
+      return await runHook(resolvePaths(), argv[1] ?? "generic", argv[2] ?? "", argv[3]);
+    } catch {
+      return 0; // hooks fail open, even when agentlink itself is broken
+    }
   }
   const end = argv.indexOf("--");
   errOut.json = (end >= 0 ? argv.slice(0, end) : argv).includes("--json");

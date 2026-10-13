@@ -612,6 +612,7 @@ export class Registry {
         "UPDATE deliveries SET state = 'expired', note = 'agent unregistered' WHERE to_agent_id = ? AND state IN ('queued','delivered','held')",
         agentId,
       );
+      this.#ctx.store.run("DELETE FROM agent_aliases WHERE agent_id = ?", agentId);
       this.#ctx.store.run("DELETE FROM agents WHERE id = ?", agentId);
     });
     this.#ctx.events.publish({

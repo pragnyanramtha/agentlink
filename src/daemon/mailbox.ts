@@ -1229,38 +1229,52 @@ export class Mailbox {
     this.expireSweep(); // never hand out mail past its TTL
     const [clause, param] = this.#targetClause(target);
     const states = opts.unreadOnly ? UNREAD : null;
-    const rows = this.#ctx.store.all<DeliveryRow & { m_envelope: string }>(
-      `SELECT d.*, m.envelope AS m_envelope FROM deliveries d JOIN messages m ON m.id = d.message_id
+    const rows = this.#ctx.store.all<DeliveryRow>(
+      `SELECT d.* FROM deliveries d
        WHERE ${clause} ${states ? `AND d.state IN (${states.map(() => "?").join(",")})` : "AND d.state NOT IN ('refused','held')"}
        ORDER BY d.id DESC LIMIT ?`,
       param,
       ...(states ?? []),
       opts.limit ?? 50,
     );
-    return rows.reverse().map((r) => this.#item(r));
+    return this.#items(rows.reverse());
   }
 
   /** Asks, requests and handoffs addressed to `target` that it has not answered yet, oldest first. */
   todo(target: InboxTarget): InboxItem[] {
     this.expireSweep();
     const [clause, param] = this.#targetClause(target);
-    return this.#ctx.store
-      .all<DeliveryRow>(
+    return this.#items(
+      this.#ctx.store.all<DeliveryRow>(
         `SELECT d.* FROM deliveries d JOIN messages m ON m.id = d.message_id
          WHERE ${clause} AND m.kind IN ${EXPECTING}
            AND d.state IN ('queued','delivered','seen') AND NOT ${taken("m")} ORDER BY d.id LIMIT 100`,
         param,
-      )
-      .map((r) => this.#item(r));
+      ),
+    );
   }
 
-  #item(row: DeliveryRow & { m_envelope?: string }): InboxItem {
-    const { m_envelope: _, ...delivery } = row;
-    const message = this.#ctx.store.get<MessageRow>(
-      "SELECT * FROM messages WHERE id = ?",
-      delivery.message_id,
-    ) as MessageRow;
-    return { delivery: delivery as DeliveryRow, message, envelope: this.envelopeOf(message) };
+  #item(delivery: DeliveryRow): InboxItem {
+    return this.#items([delivery])[0] as InboxItem;
+  }
+
+  /** Pairs deliveries with their messages, loading each message once. */
+  #items(deliveries: DeliveryRow[]): InboxItem[] {
+    if (deliveries.length === 0) return [];
+    const ids = [...new Set(deliveries.map((d) => d.message_id))];
+    const messages = new Map<string, { message: MessageRow; envelope: Envelope }>();
+    for (let i = 0; i < ids.length; i += 500) {
+      const batch = ids.slice(i, i + 500);
+      const rows = this.#ctx.store.all<MessageRow>(
+        `SELECT * FROM messages WHERE id IN (${batch.map(() => "?").join(",")})`,
+        ...batch,
+      );
+      for (const m of rows) messages.set(m.id, { message: m, envelope: this.envelopeOf(m) });
+    }
+    return deliveries.flatMap((delivery) => {
+      const m = messages.get(delivery.message_id);
+      return m ? [{ delivery, ...m }] : [];
+    });
   }
 
   /** Queued deliveries for an agent, oldest first (not marked). */
@@ -1269,7 +1283,7 @@ export class Mailbox {
       "SELECT * FROM deliveries WHERE to_agent_id = ? AND state = 'queued' ORDER BY id",
       agentId,
     );
-    const items = rows.map((r) => this.#item(r));
+    const items = this.#items(rows);
     return filter ? items.filter(filter) : items;
   }
 
@@ -1555,7 +1569,9 @@ export class Mailbox {
       const set = this.#inboxWaiters.get(key) ?? new Set();
       const done = () => {
         clearTimeout(timer);
+        signal?.removeEventListener("abort", done);
         set.delete(done);
+        if (set.size === 0 && this.#inboxWaiters.get(key) === set) this.#inboxWaiters.delete(key);
         resolve();
       };
       const timer = setTimeout(done, timeoutMs);
@@ -1573,11 +1589,11 @@ export class Mailbox {
 
   /** Holds waiting for this machine's person (a teammate's "held" receipt is theirs to decide). */
   held(): InboxItem[] {
-    return this.#ctx.store
-      .all<DeliveryRow>(
+    return this.#items(
+      this.#ctx.store.all<DeliveryRow>(
         `SELECT * FROM deliveries d WHERE state = 'held' AND ${localHold("d")} ORDER BY id`,
-      )
-      .map((r) => this.#item(r));
+      ),
+    );
   }
 
   decide(deliveryId: number, decision: "approve" | "deny", by: string): InboxItem {

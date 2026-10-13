@@ -21,13 +21,16 @@ const PATTERNS: { type: string; re: RegExp }[] = [
   { type: "Google API key", re: /\bAIza[0-9A-Za-z_-]{35}\b/g },
   { type: "Stripe secret key", re: /\b[sr]k_live_[0-9a-zA-Z]{20,}\b/g },
   { type: "npm token", re: /\bnpm_[A-Za-z0-9]{36}\b/g },
+  { type: "Hugging Face token", re: /\bhf_[A-Za-z0-9]{30,}\b/g },
+  { type: "GitLab token", re: /\bglpat-[A-Za-z0-9_-]{20,}\b/g },
   {
     type: "password in URL",
     re: /\b[a-z][a-z0-9+.-]{1,20}:\/\/[^\s:/@]{1,100}:[^\s@/]{1,200}@[^\s/]+/gi,
   },
   {
     type: "password assignment",
-    re: /\b(?:password|passwd|pwd|secret|api[_-]?key|token)\s*[=:]\s*["']?[^\s"']{8,}/gi,
+    // Also as the end of a longer name: GITHUB_TOKEN=…, DB_PASSWORD: …
+    re: /(?<![A-Za-z0-9])(?:password|passwd|pwd|secret|api[_-]?key|token)\s*[=:]\s*["']?[^\s"']{8,}/gi,
   },
   {
     type: "JWT",

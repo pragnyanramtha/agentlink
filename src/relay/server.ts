@@ -1,3 +1,4 @@
+import { createHash, timingSafeEqual } from "node:crypto";
 import { chmodSync, mkdirSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { isIPv6 } from "node:net";
@@ -17,6 +18,15 @@ import {
   type ServerFrame,
   type SignedMember,
 } from "./protocol.ts";
+
+/** The longest rate-limit window in use (team creation, per hour). */
+const BUCKET_MAX_WINDOW_MS = 3600_000;
+
+/** Constant-time comparison of two secrets of any length. */
+function sameSecret(a: string, b: string): boolean {
+  const digest = (s: string) => createHash("sha256").update(s).digest();
+  return timingSafeEqual(digest(a), digest(b));
+}
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS teams (id TEXT PRIMARY KEY, created_at TEXT NOT NULL);
@@ -144,8 +154,11 @@ export async function startRelay(opts: RelayOptions): Promise<RunningRelay> {
     const now = Date.now();
     const b = buckets.get(key);
     if (!b || now - b.at > windowMs) {
+      if (buckets.size >= 50_000) {
+        for (const [k, v] of buckets) if (now - v.at > BUCKET_MAX_WINDOW_MS) buckets.delete(k);
+        if (buckets.size >= 50_000) return false; // still full of live budgets: refuse, don't reset them
+      }
       buckets.set(key, { at: now, n: 1 });
-      if (buckets.size > 50_000) buckets.clear();
       return true;
     }
     return ++b.n <= max;
@@ -371,7 +384,7 @@ export async function startRelay(opts: RelayOptions): Promise<RunningRelay> {
       const bad = verifySigned(frame, frame.device.signPub);
       if (bad) return send(c, { t: "error", code: "auth", message: bad });
       if (frame.t === "create") {
-        if (opts.createToken && frame.createToken !== opts.createToken) {
+        if (opts.createToken && !sameSecret(frame.createToken ?? "", opts.createToken)) {
           return send(c, {
             t: "error",
             code: "auth",

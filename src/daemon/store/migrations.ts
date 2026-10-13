@@ -222,4 +222,12 @@ export const MIGRATIONS: string[] = [
     at TEXT NOT NULL
   );
   `,
+  // 11: indexes for per-teammate wake budgets, alias lookups and a running agent's hop count;
+  // aliases of agents that were already removed.
+  `
+  CREATE INDEX wake_log_sender ON wake_log(sender, at);
+  CREATE INDEX agent_aliases_agent ON agent_aliases(agent_id);
+  CREATE INDEX runs_agent_state ON runs(agent_id, state);
+  DELETE FROM agent_aliases WHERE agent_id NOT IN (SELECT id FROM agents);
+  `,
 ];

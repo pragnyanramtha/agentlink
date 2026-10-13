@@ -124,6 +124,12 @@ export class DeliveryEngine {
     this.#ctx.store.run("DELETE FROM wake_log WHERE rowid = ?", id);
   }
 
+  /** Drops wakes older than any budget window (budgets count the last hour). */
+  pruneWakeLog(): void {
+    const before = iso(new Date(this.#ctx.now().getTime() - 86_400_000));
+    this.#ctx.store.run("DELETE FROM wake_log WHERE at < ?", before);
+  }
+
   /** Plans delivery for freshly queued items; returns a sender-facing note per delivery id. */
   onQueued(items: InboxItem[]): Map<number, string> {
     const notes = new Map<number, string>();
