@@ -164,9 +164,9 @@ async function api(path, body) {
 }
 
 // ---------------------------------------------------------------- preferences
-const PREF_KEY = "agentlink.tower";
+const PREF_KEY = "agentlink.layout";
 // exBy: the explorer's open state you chose per width (n: under 1280, a: Overview under 1600, w: wide).
-const PREFS = { exBy: {}, inspector: true, split: false, showOffline: false, threadsOpen: false, graphWindow: "1h", graphThreads: false, gList: null, tabs: ["overview"], panes: ["overview", null], filter: "", closedMachines: [] };
+const PREFS = { exBy: {}, inspector: false, split: false, showOffline: false, threadsOpen: false, graphWindow: "1h", graphThreads: false, gList: null, tabs: ["overview"], panes: ["overview", null], filter: "", closedMachines: [] };
 try { Object.assign(PREFS, JSON.parse(localStorage.getItem(PREF_KEY) || "{}")); } catch {}
 if (!PREFS.exBy || typeof PREFS.exBy !== "object") PREFS.exBy = {};
 if (PREFS.explorer === false && PREFS.exBy.w == null) PREFS.exBy.w = false;

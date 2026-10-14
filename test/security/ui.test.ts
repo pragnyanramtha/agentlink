@@ -345,13 +345,13 @@ describe("web UI session bootstrap", () => {
     expect(out).toBe("const a=\"x  y\"+'p  q';b=c- -d+ +e;if(a){f(a,b);}\ng=x\n(y)\nh(1,2)\n");
   });
 
-  it("keeps the activity feed quiet for screen readers and confirmations safe", async () => {
+  it("keeps message traffic quiet for screen readers and confirmations safe", async () => {
     t = await startTestDaemon();
     const s = await uiLogin(t);
     const js = (await s.get("/app.js")).text;
-    // The feed is not a live region; only held mail and questions for you are announced.
+    // Traffic is never a live region; only held mail and questions for you are announced.
     expect(js).not.toMatch(/role:"log"/);
-    expect(js).toContain('h("ol",{class:"feed","aria-label":"Recent messages"})');
+    expect(js).toContain('announce("Held for approval: "');
     // Confirmations (approve, deny, pause) put the focus on Cancel.
     expect(js).toContain('$("[data-no]",dlg).focus()');
     // Visible copy has no en or em dashes.

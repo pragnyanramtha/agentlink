@@ -439,7 +439,7 @@ async function loadHeld() { try { S.held = (await api("approvals")).items; } cat
 const soonCounts = debounce(refreshCounts, 400);
 const soonAgents = debounce(async () => { await loadAgents(); fan("onAgents"); paintExplorer(); renderTabs(); paintInspector(); }, 300);
 const soonTeam = debounce(async () => { await loadTeam(); fan("onAgents"); paintExplorer(); paintInspector(); }, 1500);
-const soonThreads = debounce(async () => { await loadThreads(); paintExplorer(); }, 700);
+const soonThreads = debounce(async () => { await loadThreads(); paintExplorer(); fan("onThreads"); }, 700);
 const soonHeld = debounce(async () => { await loadHeld(); fan("onHeld"); if (S.sel && S.sel.t === "m") paintInspector(); }, 400);
 const soonStatus = debounce(paintStatus, 250);
 
@@ -448,7 +448,7 @@ const narrowR = window.matchMedia("(max-width: 1279px)"), narrowL = window.match
 function closeDrawers() { app.classList.remove("drawer-l", "drawer-r"); $("#scrim").hidden = true; }
 // The explorer folds itself where room is short: under 1280 px, and beside the Overview (which
 // lists the agents itself) under 1600 px. Opening or closing it by hand is remembered for that width.
-const EXDEF = { n: false, a: false, w: true };
+const EXDEF = { n: false, a: false, w: false };
 const exCtx = () => (innerWidth < 1280 ? "n" : innerWidth < 1600 && S.paneTab.includes("overview") ? "a" : "w");
 const exOpen = () => { const c = exCtx(), v = PREFS.exBy[c]; return v == null ? EXDEF[c] : !!v; };
 function applyExplorer() { const on = exOpen(); app.classList.toggle("no-explorer", !on); $("#tb-explorer").setAttribute("aria-pressed", String(on)); }

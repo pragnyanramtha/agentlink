@@ -1,5 +1,5 @@
-// Web UI script, part 2: the Overview (summary counts, the live activity feed, who is online)
-// and the canvas helpers the Graph shares.
+// Web UI script, part 2: the Overview (what needs you, what each agent is on, recent
+// conversations) and the canvas helpers the Graph shares.
 export const OVERVIEW = `
 const MOTION = window.matchMedia("(prefers-reduced-motion: reduce)");
 let PAL = { k: {}, h: {} };
@@ -38,7 +38,6 @@ function frameLoop(v, draw) {
     stop() { cancelAnimationFrame(raf); cancelAnimationFrame(once); raf = 0; once = 0; },
   };
 }
-function pickSel(ev, sel) { if (ev.button || ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.altKey) return; ev.preventDefault(); select(sel); }
 
 // An agent on the graph: filled while online, a dashed outline when not, a ring while busy.
 function agentDot(g, x, y, r, a) {
@@ -50,107 +49,114 @@ function agentDot(g, x, y, r, a) {
   if (a.muted) { g.strokeStyle = PAL.danger; g.lineWidth = 1.5; g.beginPath(); g.moveTo(x - r - 3, y + r + 3); g.lineTo(x + r + 3, y - r - 3); g.stroke(); }
 }
 
-// One status per message, for every recipient together: the word and its tone.
-const youOwe = (e) => ANSWERED.has(e.m.kind) && [...e.d.values()].some((d) => isYou(d.to) && OPEN_D.has(d.state));
-function msgStatus(e) {
-  const f = flight(e), ds = [...e.d.values()];
-  if (f.held) return { text: "Held for approval", tone: "bad", open: true };
-  if (f.diverted) return { text: "Not delivered", tone: "bad", open: false };
-  if (youOwe(e)) return { text: "Waiting on you", tone: "warn", open: true };
-  if (ds.some((d) => d.state === "replied")) return { text: "Replied", tone: "ok", open: false };
-  if (ds.some((d) => d.state === "acked")) return { text: "Acknowledged", tone: "ok", open: false };
-  const waits = ANSWERED.has(e.m.kind);
-  if (waits && f.min >= 2) return { text: "Awaiting reply", tone: "info", open: true };
-  if (f.min >= 3) return { text: "Read", tone: "", open: false };
-  if (f.min >= 2) return { text: "Delivered", tone: "", open: false };
-  return { text: f.min >= 1 ? "Sent" : "Queued", tone: "", open: waits };
-}
+const KNOUN = { info: "an update", ask: "a question", request: "a request", handoff: "a handoff", review_request: "a review request", review_result: "a review", reply: "a reply", ack: "an acknowledgement" };
 const STATE_WORD = { busy: "Working", idle: "Idle", offline: "Offline", stale: "Offline" };
-function avatar(addr) {
-  const a = agentOf(addr);
-  if (a) return glyph(a);
-  return h("span", { class: "hg person", "aria-hidden": "true", text: String(nameOf(addr)).replace(/^@/, "").slice(0, 1).toUpperCase() || "?" });
+function dur(ms) {
+  const sec = Math.round(ms / 1000);
+  if (sec < 60) return sec + "s";
+  const m = Math.floor(sec / 60);
+  return m < 60 ? m + "m " + (sec % 60) + "s" : Math.floor(m / 60) + "h " + (m % 60) + "m";
+}
+// How long answers take, from the replies loaded here: the median gap between a message and its reply.
+function replyTime() {
+  const gaps = [];
+  for (const e of S.order) {
+    const p = e.m.replyTo && S.msgs.get(e.m.replyTo);
+    if (p) gaps.push(ts(e.m.createdAt) - ts(p.m.createdAt));
+  }
+  gaps.sort((a, b) => a - b);
+  return gaps.length ? gaps[Math.floor(gaps.length / 2)] : null;
+}
+function lastOf(a) {
+  const e = S.order.find((x) => involves(x, a.key));
+  if (!e) return null;
+  const out = keyOf(e.m.from) === a.key, to = recipients(e);
+  return { e, out, peer: out ? (to.length ? nameOf(to[0]) + (to.length > 1 ? " +" + (to.length - 1) : "") : "nobody") : nameOf(e.m.from) };
 }
 
 function Overview() {
   const v = { visible: false, stale: true };
-  let limit = 40, onlyOpen = false;
-  const sub = h("span", "sub");
-  const stats = h("div", { class: "stats", role: "group", "aria-label": "Summary" });
-  const feed = h("ol", { class: "feed", "aria-label": "Recent messages" });
-  const more = h("div", "feed-more");
-  const seg = h("span");
-  const agentsBox = h("div", "ov-agents-b");
-  const head = h("div", "vh", h("h1", { text: "Overview" }), sub,
-    h("div", "acts", h("button", { class: "btn primary sm", type: "button", onclick: () => compose() }, icon("compose"), "New message")));
-  const feedBox = h("section", { class: "panel ov-feed", "aria-labelledby": "ov-feed-h" },
-    h("header", "panel-h", h("h2", { id: "ov-feed-h", text: "Activity" }), h("span", "grow"), seg), feed, more);
-  const agentsPanel = h("section", { class: "panel ov-agents", "aria-labelledby": "ov-ag-h" },
-    h("header", "panel-h", h("h2", { id: "ov-ag-h", text: "Agents" }), h("span", "grow"), h("a", { class: "btn ghost sm", href: "#/agents", onclick: tabLink("agents") }, "View all")), agentsBox);
-  v.el = h("div", "view", h("div", "page wide", head, stats, h("div", "ov-grid", feedBox, agentsPanel)));
+  const title = h("h1", "ov-title");
+  const sub = h("p", "ov-sub");
+  const needs = h("section", { class: "ov-sec", "aria-labelledby": "ov-need-h" });
+  const agents = h("section", { class: "ov-sec", "aria-labelledby": "ov-ag-h" });
+  const convs = h("section", { class: "ov-sec", "aria-labelledby": "ov-cv-h" });
+  const head = h("header", "ov-head", h("div", "grow", title, sub),
+    h("button", { class: "btn primary", type: "button", onclick: () => compose() }, icon("compose"), "New message"));
+  v.el = h("div", "view", h("div", "page ov", head, needs, agents, convs));
+  const secHead = (id, text, n, action) => h("div", "sec-h", h("h2", { id, text }), n != null ? h("span", "sec-n", String(n)) : null, h("span", "grow"), action || null);
+  const link = (href, id, text) => h("a", { class: "sec-a", href, onclick: tabLink(id) }, text, icon("chev"));
 
-  function stat(label, n, note, tone, go) {
-    return h("button", { class: "stat" + (n && tone ? " " + tone : ""), type: "button", onclick: go },
-      h("span", "stat-l", label), h("span", "stat-n", NF.format(n || 0)), h("span", "stat-s", note));
+  function waitingThreads() { return S.threads.filter((t) => threadState(t.thread, t).st === "waiting_on_you"); }
+  function paintHead() {
+    const live = S.agents.filter(liveAgent), held = S.held.length, waiting = waitingThreads().length, n = held + waiting;
+    const ov = S.ov || {};
+    title.textContent = ov.paused ? "Delivery is paused" : n ? (n === 1 ? "1 thing needs you" : n + " things need you") : "Nothing needs you";
+    const hour = S.order.filter((e) => Date.now() - ts(e.m.createdAt) < 3600000).length;
+    const people = uniq(["@" + S.you.handle, ...live.filter((a) => !a.local).map((a) => "@" + a.member)]);
+    const rt = replyTime();
+    sub.replaceChildren(plural(live.length, "agent") + " online for " + people.join(" and ") + ". " + plural(hour, "message") + " in the last hour" + (rt != null ? ", replies in about " + dur(rt) : "") + ".");
   }
-  function paintStats() {
-    const ov = S.ov || {}, live = S.agents.filter(liveAgent), busy = live.filter((a) => a.state === "busy").length;
-    stats.replaceChildren(
-      stat("Agents online", live.length, busy ? busy + " working now" : live.length ? "all idle" : "none running", "", () => openTab("agents")),
-      stat("Waiting on you", ov.todo, ov.todo ? "questions to answer" : "nothing to answer", "warn", () => { PREFS.threadsOpen = true; savePrefs(); openTab("threads"); const tv = views.get("threads"); if (tv) tv.refresh(); }),
-      stat("Unread", ov.unread, ov.unread ? "messages for you" : "all caught up", "info", () => { PREFS.threadsOpen = false; savePrefs(); openTab("threads"); }),
-      stat("Held for approval", ov.held, ov.held ? "need your decision" : "nothing held", "bad", () => openTab("approvals")));
-    const machines = 1 + uniq(S.agents.filter((a) => !a.local && liveAgent(a)).map((a) => a.member)).length;
-    sub.textContent = ov.paused ? "Delivery is paused" : plural(live.length, "agent") + " online on " + plural(machines, "machine");
+  function paintNeeds() {
+    const held = S.held, waiting = waitingThreads();
+    if (!held.length && !waiting.length) { needs.hidden = true; return; }
+    needs.hidden = false;
+    const rows = [];
+    for (const i of held) rows.push(h("li", "need",
+      h("span", "need-k bad", "Held"),
+      h("div", "need-b", h("div", "need-t", h("b", { text: nameOf(i.message.from) }), " wants to send " + (KNOUN[i.message.kind] || "a message") + " to ", h("b", { text: nameOf(i.delivery.to) })),
+        h("p", "need-p", i.text || i.message.preview)),
+      h("div", "need-a", h("button", { class: "btn sm", type: "button", onclick: () => decide(i, "deny") }, "Deny…"), h("button", { class: "btn sm primary", type: "button", onclick: () => decide(i, "approve") }, "Approve…"))));
+    for (const t of waiting) rows.push(h("li", "need",
+      h("span", "need-k warn", "Question"),
+      h("div", "need-b", h("div", "need-t", h("b", { text: nameOf(t.lastFrom) }), " is waiting for your answer"), h("p", "need-p", t.subject || t.lastPreview)),
+      h("div", "need-a", h("a", { class: "btn sm primary", href: hashFor("thread/" + t.thread), onclick: tabLink("thread/" + t.thread) }, icon("reply"), "Reply"))));
+    needs.replaceChildren(secHead("ov-need-h", "Needs you", rows.length), h("ul", "needs", rows));
   }
-  function row(e) {
-    const st = msgStatus(e), to = recipients(e), id = e.m.id;
-    const toTxt = to.length ? to.slice(0, 2).map(nameOf).join(", ") + (to.length > 2 ? " +" + (to.length - 2) : "") : "nobody yet";
-    const a = h("a", { class: "fr", href: "#/thread/" + encodeURIComponent(e.m.thread), "data-nav": "", "data-key": "f" + id,
-      "aria-label": klabel(e.m.kind) + " from " + nameOf(e.m.from) + " to " + toTxt + ", " + st.text + ": " + e.m.preview,
-      onclick: (ev) => pickSel(ev, { t: "m", id }), ondblclick: () => openTab("thread/" + e.m.thread) },
-      avatar(e.m.from),
-      h("span", "fr-b",
-        h("span", "fr-t", h("b", { text: nameOf(e.m.from) }), h("span", "muted", "to"), h("span", "trunc", toTxt), kindCode(e.m.kind)),
-        h("span", "fr-p", e.m.preview || "(no text)")),
-      h("span", "fr-m", h("span", "fs " + st.tone, st.text), timeEl(e.m.createdAt)));
-    const li = h("li", { class: "fi" + (S.sel && S.sel.id === id ? " sel" : ""), "data-id": id }, a);
-    if (st.text === "Held for approval") li.append(h("button", { class: "btn sm", type: "button", onclick: () => reviewHeld(id) }, "Review"));
-    return li;
-  }
-  function paintFeed() {
-    seg.replaceChildren(segBtns("Show", [["All", false], ["Needs an answer", true]], onlyOpen, (val) => { onlyOpen = val; limit = 40; paintFeed(); }));
-    const list = onlyOpen ? S.order.filter((e) => msgStatus(e).open) : S.order;
-    const fk = feed.contains(document.activeElement) ? document.activeElement.getAttribute("data-key") : null;
-    feed.replaceChildren(...list.slice(0, limit).map(row));
-    if (!list.length) feed.append(h("li", "feed-empty", empty(onlyOpen ? "Nothing needs an answer" : "No messages yet", onlyOpen ? "Questions and requests that are still open show up here." : "Messages between your agents appear here as they are sent.")));
-    more.replaceChildren(list.length > limit ? h("button", { class: "btn ghost sm", type: "button", onclick: () => { limit += 40; paintFeed(); } }, "Show more") : "");
-    if (fk) { const el = feed.querySelector('[data-key="' + CSS.escape(fk) + '"]'); if (el) el.focus({ preventScroll: true }); }
+  function card(a) {
+    const last = lastOf(a), place = a.dir || a.project, since = a.stateAt ? ago(a.stateAt) : "";
+    return h("li", null, h("a", { class: "agc" + (a.state === "busy" ? " busy" : ""), href: hashFor("agent/" + a.key), "data-nav": "", "data-key": "o" + a.key, onclick: tabLink("agent/" + a.key) },
+      h("div", "agc-h", h("span", "agc-n trunc", a.local ? a.name : a.name.split("/").pop()),
+        h("span", { class: "agc-s " + scls(a.state), title: since ? a.state + " since " + stamp(a.stateAt) : null }, stateDot(a.state), a.muted ? "Muted" : STATE_WORD[a.state] || a.state)),
+      h("div", "agc-m trunc", [a.harness || a.tool, a.modelShort, place ? place + (a.branch ? " @ " + a.branch : "") : ""].filter(Boolean).join(" · ")),
+      h("p", "agc-t" + (a.title ? "" : " none"), a.title || "No session title"),
+      h("div", "agc-f", last ? [h("span", "trunc grow", h("span", "muted", (last.out ? "Sent " : "Got ") + (KNOUN[last.e.m.kind] || "a message") + (last.out ? " to " : " from ")), h("b", { text: last.peer })), h("span", "agc-w", ago(last.e.m.createdAt))]
+        : h("span", "muted", "No messages yet"))));
   }
   function paintAgents() {
-    const groups = [{ name: "This machine", host: S.you.host, list: S.agents.filter((a) => a.local && liveAgent(a)) }];
-    for (const hd of uniq(S.agents.filter((a) => !a.local && liveAgent(a)).map((a) => a.member)).filter(Boolean)) {
+    const live = S.agents.filter(liveAgent);
+    const groups = [{ name: "This machine", host: S.you.host, list: live.filter((a) => a.local) }];
+    for (const hd of uniq(live.filter((a) => !a.local).map((a) => a.member)).filter(Boolean)) {
       const m = ((S.team && S.team.members) || []).find((x) => x.handle === hd);
-      groups.push({ name: "@" + hd, host: m ? m.host : "", list: S.agents.filter((a) => !a.local && a.member === hd && liveAgent(a)) });
+      groups.push({ name: "@" + hd, host: m ? m.host : "", list: live.filter((a) => !a.local && a.member === hd) });
     }
-    agentsBox.replaceChildren(...groups.map((g) => h("div", "ag-g",
-      h("div", "ag-h", h("span", { text: g.name }), g.host ? h("span", "muted trunc", g.host) : null, h("span", "grow"), h("span", "muted", String(g.list.length))),
-      g.list.length ? h("ul", "ag-l", g.list.sort(byName).map((a) => h("li", null, h("a", { class: "ag", href: hashFor("agent/" + a.key), "data-nav": "", "data-key": "o" + a.key, title: a.identity || a.short,
-        onclick: (ev) => { if (ev.button === 0 && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey && !ev.altKey) { ev.preventDefault(); openTab("agent/" + a.key); } } },
-        stateDot(a.state), h("span", "trunc ag-n", a.local ? a.name : a.name.split("/").pop()), h("span", "muted trunc grow", a.modelShort || a.harness || ""),
-        h("span", "ag-s " + scls(a.state), a.muted ? "Muted" : STATE_WORD[a.state] || a.state)))))
-        : h("p", "side-empty", "No agents running"))));
+    const order = (x, y) => (x.state === "busy") === (y.state === "busy") ? byName(x, y) : x.state === "busy" ? -1 : 1;
+    agents.replaceChildren(secHead("ov-ag-h", "Agents", live.length, link("#/agents", "agents", "All agents")),
+      ...groups.filter((g, i) => i === 0 || g.list.length).map((g) => h("div", "agg",
+        groups.length > 1 ? h("h3", "agg-h", h("span", { text: g.name }), g.host ? h("span", "muted", g.host) : null) : null,
+        g.list.length ? h("ul", "agcs", g.list.sort(order).map(card)) : empty("No agents running here", "Start a Claude Code, Codex or OpenCode session and it shows up here."))));
   }
-  function paint() { if (!v.visible) { v.stale = true; return; } v.stale = false; paintStats(); paintFeed(); paintAgents(); }
-  const soon = debounce(paint, 150);
+  function paintConvs() {
+    const list = S.threads.slice(0, 8);
+    convs.replaceChildren(secHead("ov-cv-h", "Recent conversations", null, link("#/threads", "threads", "All conversations")),
+      list.length ? h("ul", "cvs", list.map((t) => {
+        const cs = threadState(t.thread, t), id = "thread/" + t.thread;
+        return h("li", null, h("a", { class: "cv" + (t.unread ? " unread" : ""), href: hashFor(id), "data-nav": "", "data-key": "v" + t.thread, onclick: tabLink(id) },
+          h("div", "cv-b", h("span", "cv-t trunc", t.subject || "(no text)"),
+            h("span", "cv-m trunc", t.participants.slice(0, 3).map(nameOf).join(", ") + (t.participants.length > 3 ? " +" + (t.participants.length - 3) : "") + " · " + plural(t.messages, "message"))),
+          statePill(cs), h("span", "cv-a", ago(t.lastAt))));
+      })) : empty("No conversations yet", "When an agent, or you, sends a message, the conversation shows up here."));
+  }
+  function paint() { if (!v.visible) { v.stale = true; return; } v.stale = false; paintHead(); paintNeeds(); paintAgents(); paintConvs(); }
+  const soon = debounce(paint, 200);
   v.show = () => { v.visible = true; if (v.stale) paint(); };
   v.hide = () => { v.visible = false; };
-  v.onSel = () => { $$(".fi", feed).forEach((li) => li.classList.toggle("sel", !!S.sel && S.sel.id === li.getAttribute("data-id"))); };
   v.onMessage = () => soon();
   v.onDelivery = () => soon();
   v.onAgents = () => soon();
   v.onHeld = () => soon();
-  v.onCounts = () => { if (v.visible) paintStats(); };
+  v.onCounts = () => soon();
+  v.onThreads = () => soon();
   v.rebuild = () => soon();
   return v;
 }
