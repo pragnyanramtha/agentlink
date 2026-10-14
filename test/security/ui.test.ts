@@ -345,13 +345,13 @@ describe("web UI session bootstrap", () => {
     expect(out).toBe("const a=\"x  y\"+'p  q';b=c- -d+ +e;if(a){f(a,b);}\ng=x\n(y)\nh(1,2)\n");
   });
 
-  it("keeps the transmission log quiet for screen readers and confirmations safe", async () => {
+  it("keeps the activity feed quiet for screen readers and confirmations safe", async () => {
     t = await startTestDaemon();
     const s = await uiLogin(t);
     const js = (await s.get("/app.js")).text;
-    // The log is not a live region; only held mail and questions for you are announced.
+    // The feed is not a live region; only held mail and questions for you are announced.
     expect(js).not.toMatch(/role:"log"/);
-    expect(js).toContain('class:"txlog","aria-label":"Transmission log","aria-live":"off"');
+    expect(js).toContain('h("ol",{class:"feed","aria-label":"Recent messages"})');
     // Confirmations (approve, deny, pause) put the focus on Cancel.
     expect(js).toContain('$("[data-no]",dlg).focus()');
     // Visible copy has no en or em dashes.

@@ -18,7 +18,7 @@ function Graph() {
   const paintSeg = () => seg.replaceChildren(...WINDOWS.map(([id, text]) => h("button", { type: "button", "aria-pressed": String(PREFS.graphWindow === id), onclick: () => { PREFS.graphWindow = id; savePrefs(); paintSeg(); build(); } }, text)));
   paintSeg();
   const thr = h("input", { type: "checkbox", checked: !!PREFS.graphThreads, name: "threads", onchange: (e) => { PREFS.graphThreads = e.target.checked; savePrefs(); build(); } });
-  v.el = h("div", "view graph", h("header", "air-head", h("h1", "vt", "Graph"), sum,
+  v.el = h("div", "view graph", h("header", "view-head", h("h1", "vt", "Graph"), sum,
     h("div", "acts", seg, h("label", "check", thr, "Conversations"))), wrap);
 
   const ctx = canvas.getContext("2d");
@@ -139,7 +139,7 @@ function Graph() {
     if (alpha > 0.02 && !MOTION.matches) { tick(); if (!userMoved) fit(); }
     ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
     ctx.clearRect(0, 0, W, H);
-    // Hover, else the selection shared with the scope, lights a node and its neighbours.
+    // Hover, else the selection shared with the Overview, lights a node and its neighbours.
     const sel = S.sel, selK = sel && sel.t === "a" && nodes.has(sel.key) ? sel.key : null;
     const se = sel && sel.t === "m" && S.msgs.get(sel.id), focusK = hover || selK;
     const near = focusK ? new Set([focusK, ...(adj.get(focusK) || [])]) : se ? new Set([keyOf(se.m.from), ...recipients(se).map(keyOf)]) : null;
@@ -158,18 +158,18 @@ function Graph() {
       const dim = near && !near.has(n.key);
       ctx.globalAlpha = dim ? 0.18 : 1;
       if (n.type === "thread") {
-        ctx.fillStyle = PAL.iris; ctx.fillRect(P.x - r, P.y - r, r * 2, r * 2);
+        ctx.fillStyle = PAL.faint; ctx.fillRect(P.x - r, P.y - r, r * 2, r * 2);
       } else if (n.type === "person") {
-        ctx.fillStyle = isYou(n.key) ? PAL.amber : PAL.glacier;
+        ctx.fillStyle = isYou(n.key) ? PAL.accent : PAL.info;
         ctx.beginPath(); ctx.moveTo(P.x, P.y - r - 1); ctx.lineTo(P.x + r + 1, P.y); ctx.lineTo(P.x, P.y + r + 1); ctx.lineTo(P.x - r - 1, P.y); ctx.closePath(); ctx.fill();
       } else {
-        agentDot(ctx, P.x, P.y, r, n.a, null);
+        agentDot(ctx, P.x, P.y, r, n.a);
       }
       if (hover === n.key || selK === n.key) { ctx.strokeStyle = PAL.text; ctx.lineWidth = 1.5; ctx.setLineDash(selK === n.key ? [] : [3, 3]); circle(P.x, P.y, r + 7); ctx.stroke(); ctx.setLineDash([]); }
       const showLabel = cam.k > 0.55 || (near && near.has(n.key));
       if (showLabel) {
         ctx.globalAlpha = dim ? 0.18 : n.type === "thread" ? 0.8 : 1;
-        ctx.font = (focusK === n.key ? "600 " : "500 ") + (n.type === "thread" ? "10px " : "11px ") + MONO;
+        ctx.font = (focusK === n.key ? "600 " : "500 ") + (n.type === "thread" ? "10px " : "11px ") + FONT;
         ctx.fillStyle = n.type === "thread" ? PAL.muted : PAL.text;
         ctx.lineJoin = "round"; ctx.lineWidth = 3; ctx.strokeStyle = PAL.bg;
         const ly = P.y + r + (n.a && n.a.state === "busy" ? 9 : 5);
@@ -190,9 +190,7 @@ function Graph() {
       n.type === "agent" ? stateDot(n.a.state) : h("span", { class: "hg", "aria-hidden": "true", text: "@" }),
       h("span", "trunc", n.label), h("span", "c", plural(n.msgs, "msg"))))));
     if (!ranked.length) listOl.append(h("li", "side-empty", "No traffic in this window."));
-    const tools = uniq([...nodes.values()].filter((n) => n.type === "agent").map((n) => toolOf(n.a)));
-    legend.replaceChildren(...tools.map((t) => { const s = h("span", null, h("i", "hg-dot"), (S.agents.find((a) => toolOf(a) === t) || {}).harness || t); s.firstChild.style.setProperty("--h", "var(--h-" + t + ")"); return s; }),
-      ...[h("span", { text: "◇ person" }), PREFS.graphThreads ? h("span", { text: "▪ conversation" }) : null, h("span", { text: "ring: busy" }), h("span", { text: "dashed: offline" })].filter(Boolean));
+    legend.replaceChildren(...[h("span", { text: "● Agent" }), h("span", { text: "◆ Person" }), PREFS.graphThreads ? h("span", { text: "▪ Conversation" }) : null, h("span", { text: "Ring: working" }), h("span", { text: "Dashed: offline" })].filter(Boolean));
     const agentsN = [...nodes.values()].filter((n) => n.type === "agent").length;
     sum.textContent = agentsN + " agents, " + edges.length + " links, " + plural(count, "message");
     canvas.setAttribute("aria-label", "Graph: " + sum.textContent + " in the selected window. The Most active list selects each agent.");
@@ -231,7 +229,7 @@ function Graph() {
     drag = null;
     canvas.classList.remove("drag");
     if (d.n) { d.n.fx = null; d.n.fy = null; }
-    // A click selects (the inspector shows it; the scope shares it); a double-click opens.
+    // A click selects (the inspector shows it); a double-click opens.
     if (!d.moved && ev.type === "pointerup") {
       if (d.n && d.n.type === "agent") select({ t: "a", key: d.n.a.key });
       else if (d.n && d.n.type === "thread") openTab("thread/" + d.n.thread);

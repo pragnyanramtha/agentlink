@@ -118,7 +118,7 @@ describe("web UI", () => {
     expect(alphaInbox.data.items.map((i) => i.message.from)).toContain("@tester");
   });
 
-  it("serves the tower shell and the data its views read", async () => {
+  it("serves the UI shell and the data its views read", async () => {
     t = await startTestDaemon();
     const proc = t.fakeAgentProcess("claude");
     await t.client().request("POST", "/v1/agents/register", {
@@ -151,13 +151,13 @@ describe("web UI", () => {
 
     // Shell: ribbon views, tab bar, explorer, inspector and status bar, filled in by the script.
     const html = (await s.get("/")).text;
-    for (const view of ["airspace", "graph", "threads", "agents", "approvals", "search"])
+    for (const view of ["overview", "graph", "threads", "agents", "approvals", "search"])
       expect(html).toContain(`data-view="${view}"`);
     for (const id of ["explorer", "tabs", "panes", "inspector", "statusbar", "announce"])
       expect(html).toContain(`id="${id}"`);
     const js = (await s.get("/app.js")).text;
     for (const part of [
-      "function Airspace(",
+      "function Overview(",
       "function Graph(",
       "function ThreadView(",
       "function palette(",
@@ -172,7 +172,7 @@ describe("web UI", () => {
     const bytes = (await Promise.all(total)).reduce((n, b) => n + Buffer.byteLength(b), 0);
     expect(bytes).toBeLessThan(170 * 1024);
 
-    // Airspace blips and the inspector: identity fields for each agent.
+    // The overview, the graph and the inspector: identity fields for each agent.
     const agents = await s.get("/api/v1/agents?all=1");
     const api = agents.json.agents.find((a: { name: string }) => a.name === "claude-api");
     expect(api).toMatchObject({
@@ -184,7 +184,7 @@ describe("web UI", () => {
     });
     expect(api.host).toBeTruthy();
     expect(api.tag).toMatch(/^[0-9a-f]{4}$/);
-    // Strips, log and graph: messages with every delivery's receipts.
+    // Activity feed and graph: messages with every delivery's receipts.
     const log = await s.get("/api/v1/log?limit=500");
     expect(log.json.messages).toHaveLength(2);
     const group = log.json.messages.find(

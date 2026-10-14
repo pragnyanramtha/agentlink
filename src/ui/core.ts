@@ -31,7 +31,7 @@ const uniq = (xs) => [...new Set(xs)];
 const SVGNS = "http://www.w3.org/2000/svg";
 const C = (x, y, r) => "M" + (x - r) + " " + y + "a" + r + " " + r + " 0 1 0 " + 2 * r + " 0a" + r + " " + r + " 0 1 0 " + -2 * r + " 0";
 const ICONS = {
-  radar: [C(12, 12, 9), C(12, 12, 4.5), "M12 12l6.4-6.4", C(12, 12, 0.6)],
+  overview: ["M4 4h7v7H4z", "M13 4h7v4h-7z", "M13 10h7v10h-7z", "M4 13h7v7H4z"],
   graph: [C(6, 6.5, 2.2), C(18, 8, 2.2), C(9.5, 18, 2.2), "M8.1 6.9l7.7.8M6.6 8.6l2.2 7.3M16.6 9.8l-5.6 6.6"],
   threads: ["M4 5h11a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1H9l-4 3v-3H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z", "M19 9h1a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-1v3l-3-3h-4"],
   agents: [C(7, 9, 2.6), C(7, 17, 2.6), "M12.5 8h8M12.5 11h5M12.5 16h8M12.5 19h5"],
@@ -48,7 +48,6 @@ const ICONS = {
   menu: ["M4 7h16M4 12h16M4 17h16"],
   pause: ["M9 5.5v13M15 5.5v13"],
   play: ["M8 5.5l10.5 6.5L8 18.5z"],
-  freeze: ["M12 3v18M4.2 7.5l15.6 9M4.2 16.5l15.6-9"],
   plus: ["M12 5v14M5 12h14"],
   minus: ["M5 12h14"],
   fit: ["M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"],
@@ -80,7 +79,7 @@ function icon(name, cls) {
 
 // ---------------------------------------------------------------- vocabulary
 const KINDS = ["info", "ask", "request", "handoff", "review_request", "review_result", "reply", "ack"];
-const KCODE = { info: "INF", ask: "ASK", request: "REQ", handoff: "HND", review_request: "REV", review_result: "RES", reply: "RPL", ack: "ACK" };
+const KCODE = { info: "Info", ask: "Question", request: "Request", handoff: "Handoff", review_request: "Review", review_result: "Review result", reply: "Reply", ack: "Ack" };
 const KLABEL = { info: "info", ask: "ask", request: "request", handoff: "handoff", review_request: "review request", review_result: "review result", reply: "reply", ack: "acknowledgement" };
 const KMEAN = { info: "for your information", ask: "a question", request: "asks for work", handoff: "passes work on", review_request: "asks for a review", review_result: "a review", reply: "an answer", ack: "accepts or declines" };
 const ANSWERED = new Set(["ask", "request", "handoff", "review_request"]);
@@ -91,12 +90,12 @@ const GLYPH = { claude: "C", codex: "X", opencode: "O", gemini: "G", copilot: "P
 const kcls = (k) => "k-" + String(k).replace(/[^a-z_]/g, "");
 const scls = (s) => String(s || "").replace(/[^a-z]/g, "");
 const toolOf = (a) => (a && HARNESS.includes(a.tool) ? a.tool : "generic");
-const kcode = (k) => KCODE[k] || String(k).slice(0, 3).toUpperCase();
+const kcode = (k) => KCODE[k] || String(k);
 const klabel = (k) => KLABEL[k] || String(k);
 const callsign = (id) => String(id || "").slice(0, 12).toUpperCase();
-// A flight's callsign: its kind and the last four characters of its id (ASK·7Z45).
+// A message's short reference: the last four characters of its id (#7Z45).
 const tail4 = (id) => String(id || "").slice(-4).toUpperCase();
-const csign = (m) => kcode(m.kind) + "·" + tail4(m.id);
+const csign = (m) => "#" + tail4(m.id);
 
 // ---------------------------------------------------------------- formatting (Intl)
 const T_HMS = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
@@ -125,7 +124,7 @@ function ago(iso) {
   return Math.abs(d) < 7 ? RTF.format(d, "day") : T_DAY.format(t);
 }
 const timeEl = (iso, cls) => h("time", { datetime: iso, title: ts(iso) ? T_FULL.format(ts(iso)) : null, class: cls || "ago", text: ago(iso) });
-// Age chips ("held 9m") darken to ember as the wait grows; the 30 s clock repaints them.
+// Age chips ("held 9m") turn red as the wait grows; the 30 s clock repaints them.
 function paintAge(el) {
   const ms = Date.now() - ts(el.getAttribute("data-t")), m = Math.floor(ms / 60000);
   el.textContent = el.getAttribute("data-p") + " " + (m < 1 ? "<1m" : m < 60 ? m + "m" : Math.floor(m / 60) + "h");
@@ -143,7 +142,7 @@ const fromLogin = /^#k=([A-Za-z0-9_-]{43})$/.exec(location.hash);
 if (fromLogin) {
   KEY = fromLogin[1];
   try { localStorage.setItem("agentlink.key", KEY); } catch {}
-  history.replaceState(null, "", location.pathname + "#/airspace");
+  history.replaceState(null, "", location.pathname + "#/overview");
 } else {
   try { KEY = localStorage.getItem("agentlink.key") || ""; } catch {}
 }
@@ -166,13 +165,16 @@ async function api(path, body) {
 
 // ---------------------------------------------------------------- preferences
 const PREF_KEY = "agentlink.tower";
-// exBy: the explorer's open state you chose per width (n: under 1280, a: Airspace under 1600, w: wide).
-const PREFS = { exBy: {}, inspector: true, split: false, hideKinds: [], freeze: false, showOffline: false, threadsOpen: false, graphWindow: "1h", graphThreads: false, gList: null, airTab: "strips", tabs: ["airspace"], panes: ["airspace", null], filter: "", closedMachines: [] };
+// exBy: the explorer's open state you chose per width (n: under 1280, a: Overview under 1600, w: wide).
+const PREFS = { exBy: {}, inspector: true, split: false, showOffline: false, threadsOpen: false, graphWindow: "1h", graphThreads: false, gList: null, tabs: ["overview"], panes: ["overview", null], filter: "", closedMachines: [] };
 try { Object.assign(PREFS, JSON.parse(localStorage.getItem(PREF_KEY) || "{}")); } catch {}
 if (!PREFS.exBy || typeof PREFS.exBy !== "object") PREFS.exBy = {};
 if (PREFS.explorer === false && PREFS.exBy.w == null) PREFS.exBy.w = false;
-if (!Array.isArray(PREFS.hideKinds)) PREFS.hideKinds = [];
-delete PREFS.explorer; delete PREFS.kind;
+delete PREFS.explorer; delete PREFS.kind; delete PREFS.hideKinds; delete PREFS.freeze; delete PREFS.airTab;
+// Layouts saved before the Overview replaced the Airspace view.
+const renamed = (id) => (id === "airspace" ? "overview" : id);
+if (Array.isArray(PREFS.tabs)) PREFS.tabs = PREFS.tabs.map(renamed);
+if (Array.isArray(PREFS.panes)) PREFS.panes = PREFS.panes.map(renamed);
 // Tabs that failed to open (a conversation that is gone) stay out of the saved layout.
 const BADTABS = new Set();
 const savePrefs = debounce(() => {
@@ -276,7 +278,7 @@ function threadState(id, t) {
 }
 function statePill(cs) { return h("span", "pill " + cs.cls, cs.label); }
 
-// Where a message is in its flight: QUEUED ▸ SENT ▸ DLVR ▸ SEEN ▸ RPLD, for all its recipients.
+// How far a message has got, for all its recipients: queued, sent, delivered, read, replied.
 const RANK = { queued: 0, held: 0, sent: 1, delivered: 2, seen: 3, acked: 4, replied: 4 };
 const BAD = new Set(["refused", "expired", "failed"]);
 function flight(e) {
@@ -289,11 +291,11 @@ function flight(e) {
   const latest = (pick) => { let best = 0; for (const d of live) { const t = ts(pick(d)); if (!t) return 0; best = Math.max(best, t); } return best; };
   const acked = live.length > 0 && live.every((d) => d.state === "acked");
   const steps = [
-    { code: "QUEUED", t: ts(e.m.createdAt), r: 0 },
-    { code: held ? "HELD" : "SENT", t: held ? 0 : ts(e.sentAt) || latest((d) => d.deliveredAt || d.seenAt), r: 1 },
-    { code: "DLVR", t: latest((d) => d.deliveredAt || d.seenAt || d.repliedAt || d.ackedAt), r: 2 },
-    { code: "SEEN", t: latest((d) => d.seenAt || d.repliedAt || d.ackedAt), r: 3 },
-    { code: acked ? "ACK" : "RPLD", t: latest((d) => d.repliedAt || d.ackedAt), r: 4, na: !answers },
+    { code: "Queued", t: ts(e.m.createdAt), r: 0 },
+    { code: held ? "Held" : "Sent", t: held ? 0 : ts(e.sentAt) || latest((d) => d.deliveredAt || d.seenAt), r: 1 },
+    { code: "Delivered", t: latest((d) => d.deliveredAt || d.seenAt || d.repliedAt || d.ackedAt), r: 2 },
+    { code: "Read", t: latest((d) => d.seenAt || d.repliedAt || d.ackedAt), r: 3 },
+    { code: acked ? "Acknowledged" : "Replied", t: latest((d) => d.repliedAt || d.ackedAt), r: 4, na: !answers },
   ];
   const goal = answers ? 4 : 3;
   const cells = steps.map((s) => {

@@ -122,12 +122,12 @@ function ThreadView(id) {
     const kids = replies.get(m.id) || [];
     return h("section", { class: "callout " + kcls(m.kind) + (m.from === me ? " mine" : ""), id: "m-" + m.id, tabindex: "-1", "data-nav": "", "data-key": "b" + m.id, "aria-label": klabel(m.kind) + " from " + nameOf(m.from) },
       h("header", "co-h", kindCode(m.kind), a ? glyph(a) : null, h("span", { class: "who", text: nameOf(m.from), title: a && a.identity ? a.identity : null }),
-        to.length ? h("span", "to trunc", "▸ " + to.map(nameOf).join(", ")) : null, timeEl(m.createdAt),
+        to.length ? h("span", "to trunc", "to " + to.map(nameOf).join(", ")) : null, timeEl(m.createdAt),
         h("span", "acts", h("button", { class: "btn ghost sm", type: "button", onclick: () => setReply(m, true) }, icon("reply"), "Reply"))),
       m.re && (!prev || prev.message.id !== m.re.id) ? h("button", { class: "co-re", type: "button", onclick: () => jump(m.re.id) }, icon("link"), h("span", { text: "re " + nameOf(m.re.from) + ": " + m.re.preview })) : null,
       h("div", "co-body", richText(x.text)),
       h("footer", "co-f", h("div", "chips", x.deliveries.map(chip)),
-        kids.map((k) => h("button", { class: "btn ghost sm", type: "button", onclick: () => jump(k.id), title: "Jump to this answer" }, icon("link"), kcode(k.kind) + " from " + nameOf(k.from))),
+        kids.map((k) => h("button", { class: "btn ghost sm", type: "button", onclick: () => jump(k.id), title: "Jump to this answer" }, icon("link"), "Answer from " + nameOf(k.from))),
         h("span", "grow"), h("span", { class: "co-id", title: m.id, text: callsign(m.id) })));
   }
   function paint(res) {
@@ -140,13 +140,13 @@ function ThreadView(id) {
     top.replaceChildren(
       h("h1", "note-title", first ? first.message.preview : "Conversation"),
       h("dl", "props",
-        prop("team", "participants", h("span", "chips", parts.map((p) => { const a = agentOf(p); return a ? h("a", { class: "chip", href: "#/agent/" + encodeURIComponent(a.key) }, glyph(a), h("span", { text: nameOf(p) })) : h("span", "chip", h("span", { text: nameOf(p) })); }))),
-        prop("clock", "started", first ? [stamp(first.message.createdAt), " ", h("span", "muted", "(" + ago(first.message.createdAt) + ")")] : "none"),
-        prop("clock", "last activity", last ? [stamp(last.message.createdAt), " ", h("span", "muted", "(" + ago(last.message.createdAt) + ")")] : "none"),
-        prop("inbox", "status", statePill(threadState(id))),
-        prop("threads", "messages", String(msgs.length)),
-        prop("hash", "kinds", h("span", "chips", kinds.map(kindCode))),
-        prop("link", "conversation", h("span", { class: "m", title: res.thread, text: callsign(res.thread) }))));
+        prop("team", "Participants", h("span", "chips", parts.map((p) => { const a = agentOf(p); return a ? h("a", { class: "chip", href: "#/agent/" + encodeURIComponent(a.key) }, glyph(a), h("span", { text: nameOf(p) })) : h("span", "chip", h("span", { text: nameOf(p) })); }))),
+        prop("clock", "Started", first ? [stamp(first.message.createdAt), " ", h("span", "muted", "(" + ago(first.message.createdAt) + ")")] : "none"),
+        prop("clock", "Last activity", last ? [stamp(last.message.createdAt), " ", h("span", "muted", "(" + ago(last.message.createdAt) + ")")] : "none"),
+        prop("inbox", "Status", statePill(threadState(id))),
+        prop("threads", "Messages", String(msgs.length)),
+        prop("hash", "Kinds", h("span", "chips", kinds.map(kindCode))),
+        prop("link", "Conversation", h("span", { class: "m", title: res.thread, text: callsign(res.thread) }))));
     const replies = new Map();
     for (const x of msgs) if (x.message.replyTo) (replies.get(x.message.replyTo) || replies.set(x.message.replyTo, []).get(x.message.replyTo)).push(x.message);
     list.replaceChildren(...msgs.map((x, i) => callout(x, msgs[i - 1], me, replies)));
@@ -223,7 +223,7 @@ function SearchView() {
       const res = await api("search?" + p);
       if (my !== seq) return;
       const rows = res.results.map((r) => h("a", { class: "row", href: "#/thread/" + encodeURIComponent(r.thread), "data-nav": "", "data-key": "s" + r.id },
-        h("div", "line", kindCode(r.kind), h("span", "who", nameOf(r.from)), h("span", { class: "muted", "aria-hidden": "true", text: "▸" }),
+        h("div", "line", kindCode(r.kind), h("span", "who", nameOf(r.from)), h("span", { class: "muted", "aria-hidden": "true", text: "to" }),
           h("span", "trunc grow small", r.to.map(nameOf).join(", ") || "nobody"), timeEl(r.createdAt)),
         h("div", "small", highlight(r.snippet)),
         h("div", "line small muted m", h("span", { text: "~" + NF.format(r.tokens) + " tokens" }), h("span", { text: callsign(r.id) }))));
@@ -300,14 +300,14 @@ function AgentView(key) {
         h("div", "acts", h("button", { class: "btn primary sm", type: "button", onclick: () => compose([a.local ? a.name : a.address]) }, icon("compose"), "Message"),
           a.local ? h("button", { class: "btn sm", type: "button", onclick: () => control(a.muted ? "unmute" : "mute", a.name) }, a.muted ? "Unmute" : "Mute") : null)),
       h("dl", "props",
-        prop("agents", "harness", a.harness || a.tool), prop("hash", "model", a.model ? a.modelShort + (a.model !== a.modelShort ? " (" + a.model + ")" : "") : null),
-        prop("machine", a.local ? "folder" : "project", (a.dir || a.project) ? (a.dir || a.project) + (a.branch ? " @ " + a.branch : "") : null),
-        prop("threads", "session", a.title ? "“" + a.title + "”" : null), prop("machine", "host", a.host), prop("hash", "tag", a.tag ? "#" + a.tag : null),
-        prop("link", "address", h("span", "m", a.address || a.name)), prop("send", "wakes via", a.local ? a.wakeVia || "next turn" : a.reach ? String(a.reach) : null),
-        prop("clock", "last seen", a.lastSeenAt ? stamp(a.lastSeenAt) + " (" + ago(a.lastSeenAt) + ")" : null), prop("inbox", "status", a.status)),
+        prop("agents", "Harness", a.harness || a.tool), prop("hash", "Model", a.model ? a.modelShort + (a.model !== a.modelShort ? " (" + a.model + ")" : "") : null),
+        prop("machine", a.local ? "Folder" : "Project", (a.dir || a.project) ? (a.dir || a.project) + (a.branch ? " @ " + a.branch : "") : null),
+        prop("threads", "Session", a.title ? "“" + a.title + "”" : null), prop("machine", "Host", a.host), prop("hash", "Tag", a.tag ? "#" + a.tag : null),
+        prop("link", "Address", h("span", "m", a.address || a.name)), prop("send", "Wakes via", a.local ? a.wakeVia || "next turn" : a.reach ? String(a.reach) : null),
+        prop("clock", "Last seen", a.lastSeenAt ? stamp(a.lastSeenAt) + " (" + ago(a.lastSeenAt) + ")" : null), prop("inbox", "Status", a.status)),
       sec("Recent traffic", traffic.length),
       traffic.length ? h("div", "list", traffic.map((e) => h("a", { class: "row", href: "#/thread/" + encodeURIComponent(e.m.thread), "data-nav": "", "data-key": "r" + e.m.id },
-        h("div", "line", kindCode(e.m.kind), h("span", "who trunc", nameOf(e.m.from) + " ▸ " + recipients(e).map(nameOf).join(", ")), h("span", "grow"), timeEl(e.m.createdAt)),
+        h("div", "line", kindCode(e.m.kind), h("span", "who trunc", nameOf(e.m.from) + " to " + recipients(e).map(nameOf).join(", ")), h("span", "grow"), timeEl(e.m.createdAt)),
         h("div", "small muted trunc", e.m.preview)))) : empty("No recent traffic", "Messages to or from this agent show up here as they happen."),
       sec("Conversations", conv.threads.length),
       conv.threads.length ? h("div", "list", conv.threads.map(threadRow)) : empty("No conversations yet", "Start one with Message."),
@@ -322,9 +322,9 @@ function AgentView(key) {
 // ---------------------------------------------------------------- approvals
 function heldCard(i, after) {
   return h("div", { class: "card held", tabindex: "-1", "data-nav": "", "data-key": "h" + i.delivery.id },
-    h("div", "line", kindCode(i.message.kind), h("span", "who", nameOf(i.message.from)), h("span", { class: "muted", "aria-hidden": "true", text: "▸" }),
+    h("div", "line", kindCode(i.message.kind), h("span", "who", nameOf(i.message.from)), h("span", { class: "muted", text: "to" }),
       h("span", "who grow trunc", nameOf(i.delivery.to)), timeEl(i.message.createdAt)),
-    h("div", "line small muted m", h("span", { text: "trust: " + i.message.trust }), h("span", { text: "#" + i.delivery.id }), h("span", { text: callsign(i.message.id) })),
+    h("div", "line small muted m", h("span", { text: "Trust: " + i.message.trust }), h("span", { text: "#" + i.delivery.id }), h("span", { text: callsign(i.message.id) })),
     h("div", "fulltext", i.text),
     i.attachments && i.attachments.length ? h("p", "small muted", plural(i.attachments.length, "attachment") + ": see agentlink read " + i.message.id) : null,
     h("div", "acts", h("button", { class: "btn primary", type: "button", onclick: () => decide(i, "approve").then((ok) => ok && after && after()) }, "Approve…"),
@@ -335,7 +335,7 @@ function ApprovalsView() {
     const res = await api("approvals");
     S.held = res.items;
     return [vhead("Approvals", "Your policy holds these messages until you approve or deny them."),
-      res.items.length ? h("div", null, res.items.map((i) => heldCard(i, null))) : empty("Nothing is waiting for approval", "Messages your policy holds (agentlink policy) appear here, and circle their recipient on the Airspace scope.")];
+      res.items.length ? h("div", null, res.items.map((i) => heldCard(i, null))) : empty("Nothing is waiting for approval", "Messages your policy holds (see agentlink policy) appear here until you approve or deny them.")];
   }, true);
   v.onHeld = () => v.soon();
   return v;
@@ -354,7 +354,7 @@ async function reviewHeld(mid) {
 async function decide(i, decision) {
   const yes = decision === "approve";
   // The confirmation repeats what you are deciding on: route, kind and the full text.
-  const detail = h("div", "dlg-msg", h("div", "line small", kindCode(i.message.kind), h("span", "who", nameOf(i.message.from)), h("span", { class: "muted", "aria-hidden": "true", text: "▸" }), h("span", "who trunc", nameOf(i.delivery.to))),
+  const detail = h("div", "dlg-msg", h("div", "line small", kindCode(i.message.kind), h("span", "who", nameOf(i.message.from)), h("span", { class: "muted", text: "to" }), h("span", "who trunc", nameOf(i.delivery.to))),
     h("div", "fulltext", i.text || i.message.preview));
   const ok = await confirmDialog((yes ? "Approve" : "Deny") + " this " + klabel(i.message.kind) + "?",
     "From " + nameOf(i.message.from) + " to " + nameOf(i.delivery.to) + ". " + (yes ? "It is delivered right away." : "It will not be delivered."), yes ? "Approve" : "Deny", !yes, detail);
@@ -391,7 +391,7 @@ function compose(prefill) {
   const input = h("input", { type: "text", name: "to", role: "combobox", "aria-autocomplete": "list", "aria-expanded": "false", "aria-controls": "compose-suggest", "aria-label": "Recipients", placeholder: "agent, teammate/agent or @person…", autocomplete: "off", spellcheck: "false" });
   const list = h("ul", { class: "suggest", id: "compose-suggest", role: "listbox", hidden: true, "aria-label": "Suggestions" });
   const text = h("textarea", { name: "message", "aria-label": "Message", placeholder: "What should they know or do? (Ctrl+Enter sends)", autocomplete: "off" });
-  const kind = h("select", { name: "kind", "aria-label": "Kind" }, ["info", "ask", "request", "handoff", "review_request"].map((k) => h("option", { value: k, text: kcode(k) + "  " + klabel(k) })));
+  const kind = h("select", { name: "kind", "aria-label": "Kind" }, ["info", "ask", "request", "handoff", "review_request"].map((k) => h("option", { value: k, text: kcode(k) })));
   const err = h("div", { class: "err", role: "alert" });
   const paint = () => chips.replaceChildren(...chosen.map((to, i) => h("span", "to-chip", to,
     h("button", { type: "button", "aria-label": "Remove " + to, onclick: () => { chosen.splice(i, 1); paint(); input.focus(); } }, icon("close")))));

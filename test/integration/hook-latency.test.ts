@@ -27,7 +27,7 @@ describe("hook latency: the dominant cost", () => {
 
   it("builds the web UI script without blocking daemon start-up", async () => {
     const parts = await Promise.all(
-      ["core", "airspace", "graph", "views", "shell"].map(
+      ["core", "overview", "graph", "views", "shell"].map(
         async (m) => Object.values(await import(`../../src/ui/${m}.ts`))[0] as string,
       ),
     );

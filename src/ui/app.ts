@@ -1,8 +1,8 @@
 // Browser script for the web UI (served as /app.js). Every node is built with createElement and
 // textContent: message data never goes through an HTML parser.
-import { AIRSPACE } from "./airspace.ts";
 import { CORE } from "./core.ts";
 import { GRAPH } from "./graph.ts";
+import { OVERVIEW } from "./overview.ts";
 import { SHELL } from "./shell.ts";
 import { SHORT } from "./styles.ts";
 import { VIEWS } from "./views.ts";
@@ -62,4 +62,4 @@ export function squeeze(src: string): string {
 const named = (js: string) =>
   js.replace(/"(--[a-z][a-z-]*)"/g, (m, n: string) => (SHORT.has(n) ? `"${SHORT.get(n)}"` : m));
 
-export const JS = `(() => {\n"use strict";\n${named(squeeze([CORE, AIRSPACE, GRAPH, VIEWS, SHELL].join("\n")))}})();\n`;
+export const JS = `(() => {\n"use strict";\n${named(squeeze([CORE, OVERVIEW, GRAPH, VIEWS, SHELL].join("\n")))}})();\n`;

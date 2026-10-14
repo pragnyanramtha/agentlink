@@ -2,8 +2,8 @@
 // inspector, status bar, command palette, keyboard, theme, the live event stream and boot.
 export const SHELL = String.raw`
 const app = $("#app");
-const SINGLE = ["airspace", "graph", "threads", "agents", "approvals", "search"];
-const META = { airspace: ["Airspace", "radar"], graph: ["Graph", "graph"], threads: ["Conversations", "threads"], agents: ["Agents", "agents"], approvals: ["Approvals", "approvals"], search: ["Search", "search"] };
+const SINGLE = ["overview", "graph", "threads", "agents", "approvals", "search"];
+const META = { overview: ["Overview", "overview"], graph: ["Graph", "graph"], threads: ["Conversations", "threads"], agents: ["Agents", "agents"], approvals: ["Approvals", "approvals"], search: ["Search", "search"] };
 const views = new Map();
 S.paneTab = [null, null];
 S.focusPane = 0;
@@ -19,7 +19,7 @@ function fan(method, ...args) {
 const typeOf = (id) => String(id).split("/")[0];
 const argOf = (id) => String(id).slice(typeOf(id).length + 1);
 const validId = (id) => typeof id === "string" && (SINGLE.includes(id) || /^(thread|agent)\/.{1,200}$/.test(id));
-// A conversation's tab reads "{kind} {peer}" (ASK codex-web); its subject is the tooltip.
+// A conversation's tab reads as its peer (codex-web); its subject is the tooltip.
 function threadTab(arg) {
   const e = S.tinfo.get(arg);
   if (e) { const to = recipients(e)[0]; return { k: e.m.kind, peer: nameOf(isYou(e.m.from) && to ? to : e.m.from) }; }
@@ -29,14 +29,11 @@ function threadTab(arg) {
 function tabTitle(id) {
   const t = typeOf(id);
   if (META[t]) return META[t][0];
-  if (t === "thread") { const x = threadTab(argOf(id)); return x.peer ? (x.k ? kcode(x.k) + " " : "") + x.peer : titleOf(argOf(id)); }
+  if (t === "thread") { const x = threadTab(argOf(id)); return x.peer || titleOf(argOf(id)); }
   const a = agentOf(argOf(id));
   return a ? a.short : argOf(id);
 }
-function tabLabel(id) {
-  const x = typeOf(id) === "thread" && threadTab(argOf(id));
-  return h("span", "trunc", x && x.k && x.peer ? h("b", "kc " + kcls(x.k), kcode(x.k) + " ") : null, x && x.k && x.peer ? x.peer : tabTitle(id));
-}
+function tabLabel(id) { return h("span", "trunc", tabTitle(id)); }
 function tabIcon(id) {
   const t = typeOf(id);
   if (META[t]) return icon(META[t][1]);
@@ -45,7 +42,7 @@ function tabIcon(id) {
 }
 function makeView(id) {
   const t = typeOf(id), arg = argOf(id);
-  if (t === "airspace") return Airspace();
+  if (t === "overview") return Overview();
   if (t === "graph") return Graph();
   if (t === "threads") return ThreadsView();
   if (t === "agents") return AgentsView();
@@ -93,7 +90,7 @@ function syncChrome() {
   paintExplorer();
 }
 function openTab(id, opts) {
-  if (!validId(id)) id = "airspace";
+  if (!validId(id)) id = "overview";
   const p = opts && opts.pane != null ? opts.pane : S.focusPane;
   if (PREFS.split && S.paneTab[1 - p] === id) { focusPane(1 - p); return; }
   if (!PREFS.tabs.includes(id)) {
@@ -113,7 +110,7 @@ function closeTab(id) {
     unmount(p);
     const pool = PREFS.tabs.filter((t) => t !== S.paneTab[1 - p]);
     if (p === 1 && !pool.length) { toggleSplit(false); continue; }
-    if (!pool.length) { PREFS.tabs.push("airspace"); pool.push("airspace"); }
+    if (!pool.length) { PREFS.tabs.push("overview"); pool.push("overview"); }
     mount(p, pool[Math.min(i, pool.length - 1)]);
   }
   const v = views.get(id);
@@ -133,7 +130,7 @@ function toggleSplit(force) {
   if (on) {
     const left = S.paneTab[0];
     let right = S.prevTab && S.prevTab !== left && PREFS.tabs.includes(S.prevTab) ? S.prevTab : PREFS.tabs.find((t) => t !== left);
-    if (!right) { right = left === "threads" ? "airspace" : "threads"; PREFS.tabs.push(right); }
+    if (!right) { right = left === "threads" ? "overview" : "threads"; PREFS.tabs.push(right); }
     panesEl.append(paneEls[1]);
     mount(1, right);
   } else {
@@ -147,7 +144,7 @@ function toggleSplit(force) {
 }
 function openRight(id) {
   if (!PREFS.split) toggleSplit(true);
-  if (S.paneTab[0] === id) { const other = S.paneTab[1]; unmount(1); unmount(0); mount(0, other || "airspace"); }
+  if (S.paneTab[0] === id) { const other = S.paneTab[1]; unmount(1); unmount(0); mount(0, other || "overview"); }
   if (!PREFS.tabs.includes(id)) PREFS.tabs.push(id);
   mount(1, id);
   focusPane(1);
@@ -205,7 +202,7 @@ const exMachines = h("div"), exConvs = h("div"), exConvSeg = h("span");
 function buildExplorer() {
   $("#explorer").replaceChildren(
     h("div", "side-h", h("h2", { text: "Explorer" }), h("span", "grow"), h("button", { class: "tb", type: "button", "aria-label": "Hide explorer (E)", title: "Hide explorer (E)", onclick: () => toggleExplorer() }, icon("left"))),
-    h("div", { class: "side-b", onmouseleave: () => hilite(null) }, h("label", "filter", filterIn),
+    h("div", "side-b", h("label", "filter", filterIn),
       h("div", "grp", "Machines"), exMachines,
       h("div", "grp", "Conversations", exConvSeg), exConvs));
 }
@@ -216,7 +213,7 @@ function paintExplorer() {
   const q = (PREFS.filter || "").trim().toLowerCase();
   const cur = S.paneTab[S.focusPane] || "";
   const match = (...xs) => !q || xs.some((x) => String(x || "").toLowerCase().includes(q));
-  const groups = [{ id: "local", name: "this machine", host: S.you.host, list: S.agents.filter((a) => a.local) }];
+  const groups = [{ id: "local", name: "This machine", host: S.you.host, list: S.agents.filter((a) => a.local) }];
   const members = ((S.team && S.team.members) || []).filter((m) => !m.self);
   for (const hd of uniq([...members.map((m) => m.handle), ...S.agents.filter((a) => !a.local).map((a) => a.member)]).filter(Boolean)) {
     const m = members.find((x) => x.handle === hd && x.host);
@@ -226,7 +223,7 @@ function paintExplorer() {
     const shown = g.list.filter((a) => (liveAgent(a) || PREFS.showOffline) && match(a.short, a.harness, a.modelShort, a.project, a.title, a.host)).sort(byName);
     const det = h("details", { open: !PREFS.closedMachines.includes(g.id) },
       h("summary", { "data-key": "m" + g.id }, icon("chev", "chev"), icon(g.id === "local" ? "machine" : "team"), h("span", "trunc", g.name), h("span", "sub trunc grow", g.host || ""), h("span", "sub", String(shown.length))),
-      h("ul", "tree", shown.length ? shown.map((a) => h("li", null, h("a", Object.assign({ class: "ti" + (cur === "agent/" + a.key ? " on" : ""), href: hashFor("agent/" + a.key), "data-key": "x" + a.key, title: a.identity || a.short, onclick: tabLink("agent/" + a.key) }, hoverOn(() => hlAgent(a.key))),
+      h("ul", "tree", shown.length ? shown.map((a) => h("li", null, h("a", { class: "ti" + (cur === "agent/" + a.key ? " on" : ""), href: hashFor("agent/" + a.key), "data-key": "x" + a.key, title: a.identity || a.short, onclick: tabLink("agent/" + a.key) },
         stateDot(a.state), h("span", "sr-only", a.state + ": "), h("span", "trunc", a.local ? a.name : a.name.split("/").pop()), h("span", "sub trunc grow", a.modelShort || a.harness || ""), a.muted ? h("span", "sub", "muted") : null)))
         : h("li", "side-empty", q ? "No matches" : "No agents online")));
     det.addEventListener("toggle", () => { const s = new Set(PREFS.closedMachines); if (det.open) s.delete(g.id); else s.add(g.id); PREFS.closedMachines = [...s]; savePrefs(); });
@@ -253,26 +250,26 @@ const routeTxt = (t) => { const n = t.participants.map(nameOf); return n.slice(0
 const MARK = { held: "⏸", you: "●", await: "○" };
 function convRow(t, sub, cur) {
   const cs = threadState(t.thread, t), id = "thread/" + t.thread, mark = cs.cls === "done" ? null : h("span", { class: "smk " + cs.cls, title: cs.label, "aria-hidden": "true", text: MARK[cs.cls] });
-  return h("a", Object.assign({ class: "ti conv" + (t.unread ? " unread" : "") + (cur === id ? " on" : ""), href: hashFor(id), "data-key": "c" + t.thread, onclick: tabLink(id) }, hoverOn(() => hlThread(t.thread))),
+  return h("a", { class: "ti conv" + (t.unread ? " unread" : "") + (cur === id ? " on" : ""), href: hashFor(id), "data-key": "c" + t.thread, onclick: tabLink(id) },
     sub ? null : h("span", "ln", mark, h("span", "t trunc grow", t.subject || "(no text)"), t.unread ? h("span", { class: "n", text: String(t.unread), "aria-label": t.unread + " unread" }) : null),
     h("span", "ln sub", sub ? mark : null, h("span", "trunc grow", routeTxt(t)), h("span", "sr-only", ", " + cs.label + ", "), h("span", { text: ago(t.lastAt) })));
 }
 
 // ---------------------------------------------------------------- inspector
-function inspTower(air) {
+function inspHome(air) {
   const ov = S.ov || {}, team = ov.team, members = (S.team && S.team.members) || [];
   return [
-    air ? h("section", null, h("h3", { text: "Selection" }), h("p", "small muted", air === "graph" ? "Click a node to see who it talks with here. Double-click opens it." : "Click a flight strip or a blip to see its route, timeline and full text here. Double-click opens it.")) : null,
-    h("section", null, h("h3", { text: "Tower" }), h("dl", "kv",
-      h("dt", { text: "you" }), h("dd", "m", "@" + (ov.handle || S.you.handle)),
-      h("dt", { text: "host" }), h("dd", "m", ov.host || S.you.host),
-      h("dt", { text: "delivery" }), h("dd", null, ov.paused ? h("span", "pill you", "paused") : h("span", "pill done", "live")),
-      h("dt", { text: "version" }), h("dd", "m", ov.version || "")),
+    air ? h("section", null, h("h3", { text: "Selection" }), h("p", "small muted", air === "graph" ? "Click a node to see who it talks with here. Double-click opens it." : "Click a message to see its recipients, timeline and full text here. Double-click opens the conversation.")) : null,
+    h("section", null, h("h3", { text: "This machine" }), h("dl", "kv",
+      h("dt", { text: "You" }), h("dd", null, "@" + (ov.handle || S.you.handle)),
+      h("dt", { text: "Host" }), h("dd", null, ov.host || S.you.host),
+      h("dt", { text: "Delivery" }), h("dd", null, ov.paused ? h("span", "pill you", "Paused") : h("span", "pill done", "Live")),
+      h("dt", { text: "Version" }), h("dd", "m", ov.version || "")),
       h("div", "card-acts", ov.paused ? h("button", { class: "btn primary sm", type: "button", onclick: () => control("resume") }, icon("play"), "Resume delivery")
         : h("button", { class: "btn sm", type: "button", onclick: () => control("pause") }, icon("pause"), "Pause delivery"))),
-    h("section", null, h("h3", null, "Team", team ? h("span", "n m", team.name) : null),
+    h("section", null, h("h3", null, "Team", team ? h("span", "n", team.name) : null),
       team ? [h("p", "small muted line", h("i", { class: "st " + (team.connected ? "live" : "down"), "aria-hidden": "true" }), (team.connected ? "Relay connected" : "Relay offline") + ", " + team.membersOnline + " of " + team.members + " online"),
-        h("ul", "links", members.map((m) => h("li", null, h("span", "line small", h("i", { class: "st " + (m.online ? "live" : "offline"), "aria-hidden": "true" }), h("span", "m", "@" + m.handle + (m.self ? " (you)" : "")), h("span", "muted trunc", m.host || "")))))]
+        h("ul", "links", members.map((m) => h("li", null, h("span", "line small", h("i", { class: "st " + (m.online ? "live" : "offline"), "aria-hidden": "true" }), h("span", null, "@" + m.handle + (m.self ? " (you)" : "")), h("span", "muted trunc", m.host || "")))))]
         : h("p", "small muted", "Solo. Link a teammate's machine with ", h("code", { text: "agentlink team create <name>" }), ".")),
   ];
 }
@@ -312,8 +309,7 @@ function inspMsg(id) {
   }
   return [
     h("section", null, h("h3", null, kindCode(e.m.kind), h("span", { class: "n m", title: e.m.id, text: csign(e.m) })),
-      h("dl", "kv", h("dt", { text: "id" }), h("dd", "m", e.m.id), h("dt", { text: "from" }), h("dd", "m", nameOf(e.m.from)),
-        h("dt", { text: "sent" }), h("dd", null, stamp(e.m.createdAt) + " (" + ago(e.m.createdAt) + ")")),
+      h("dl", "kv", h("dt", { text: "From" }), h("dd", null, nameOf(e.m.from)), h("dt", { text: "Sent" }), h("dd", null, stamp(e.m.createdAt) + " (" + ago(e.m.createdAt) + ")"), h("dt", { text: "ID" }), h("dd", "m", e.m.id)),
       h("div", "chips route-c", [...e.d.values()].map(chip)),
       held.map((i) => h("div", "card-acts", h("span", "small grow trunc", "Held for " + nameOf(i.delivery.to)),
         h("button", { class: "btn primary sm", type: "button", onclick: () => decide(i, "approve") }, "Approve…"), h("button", { class: "btn danger sm", type: "button", onclick: () => decide(i, "deny") }, "Deny…"))),
@@ -350,13 +346,13 @@ function inspThread(id) {
     h("section", null, h("h3", { text: "Receipts" }), h("div", "chips", [...states].map(([st, n]) => h("span", "chip s-" + scls(st), h("span", { text: (STATE_LABEL[st] || st) + " " + n }))))),
     h("section", null, h("h3", null, "Replies", h("span", "n", String(links.length))),
       links.length ? h("ul", "links", links.map((x) => { const p = byId.get(x.message.replyTo); return h("li", null, h("button", { type: "button", onclick: () => v.jump(x.message.id), title: x.message.preview },
-        icon("link"), h("span", "trunc", kcode(x.message.kind) + " " + nameOf(x.message.from) + " ↩ " + kcode(p.kind) + " " + nameOf(p.from)), h("span", "c", hms(x.message.createdAt)))); }))
+        icon("link"), h("span", "trunc", nameOf(x.message.from) + " replied to " + nameOf(p.from)), h("span", "c", hms(x.message.createdAt)))); }))
         : h("p", "small muted", asks ? "No replies yet." : "Nothing here asks for a reply.")),
   ];
 }
 function inspAgent(key, air) {
   const a = agentOf(key);
-  if (!a) return inspTower(air);
+  if (!a) return inspHome(air);
   const peers = new Map();
   for (const e of S.order) {
     if (!involves(e, a.key)) continue;
@@ -367,7 +363,7 @@ function inspAgent(key, air) {
   return [
     air ? h("section", null, h("h3", null, glyph(a), h("span", "trunc", a.short)), h("div", "card-acts", h("a", { class: "btn sm", href: hashFor("agent/" + a.key), onclick: tabLink("agent/" + a.key) }, icon("agents"), "Open agent"),
       h("button", { class: "btn sm", type: "button", onclick: () => compose([a.local ? a.name : a.address]) }, icon("compose"), "Message"))) : null,
-    h("section", null, h("h3", { text: "Identity" }), h("dl", "kv", row("harness", a.harness || a.tool), row("model", a.modelShort), row(a.local ? "folder" : "project", a.dir || a.project), row("branch", a.branch), row("session", a.title), row("host", a.host), row("tag", a.tag ? "#" + a.tag : ""), row("state", a.state))),
+    h("section", null, h("h3", { text: "Identity" }), h("dl", "kv", row("Harness", a.harness || a.tool), row("Model", a.modelShort), row(a.local ? "Folder" : "Project", a.dir || a.project), row("Branch", a.branch), row("Session", a.title), row("Host", a.host), row("Tag", a.tag ? "#" + a.tag : ""), row("State", a.state))),
     h("section", null, h("h3", null, "Talks with", h("span", "n", String(peers.size))),
       peers.size ? [miniGraph(a.short, a, list), h("ul", "links", list.slice(0, 12).map((p) => h("li", null, h("button", { type: "button", onclick: () => (p.a ? openTab("agent/" + p.a.key) : null) }, p.a ? stateDot(p.a.state) : icon("user"), h("span", "trunc", p.label), h("span", "c", plural(p.n, "msg"))))))]
         : h("p", "small muted", "No recent traffic.")),
@@ -375,12 +371,12 @@ function inspAgent(key, air) {
       : h("p", "small muted", air ? "Open the agent to load them." : "None loaded.")),
   ];
 }
-// On Airspace and Graph the inspector shows what you selected on the scope, a strip or the graph.
+// On the Overview and the Graph the inspector shows what you selected there.
 function inspAir(t) {
   const s = S.sel;
   if (s && s.t === "m") return inspMsg(s.id);
   if (s && s.t === "a") return inspAgent(s.key, true);
-  return inspTower(t);
+  return inspHome(t);
 }
 function select(sel) {
   S.sel = sel;
@@ -396,8 +392,8 @@ function select(sel) {
 function paintInspector() {
   const ins = $("#inspector");
   const id = S.paneTab[S.focusPane] || "";
-  const t = typeOf(id), air = t === "airspace" || t === "graph";
-  const body = t === "thread" ? inspThread(id) : t === "agent" ? inspAgent(argOf(id)) : air ? inspAir(t) : inspTower();
+  const t = typeOf(id), air = t === "overview" || t === "graph";
+  const body = t === "thread" ? inspThread(id) : t === "agent" ? inspAgent(argOf(id)) : air ? inspAir(t) : inspHome();
   const name = t === "thread" ? "Conversation" : t === "agent" || (air && S.sel && S.sel.t === "a") ? "Agent" : air && S.sel ? "Message" : "Inspector";
   ins.replaceChildren(h("div", "side-h", h("h2", { text: name }), h("span", "grow"),
     air && S.sel ? h("button", { class: "tb", type: "button", "aria-label": "Clear the selection (Esc)", title: "Clear the selection (Esc)", onclick: () => select(null) }, icon("close")) : null,
@@ -405,25 +401,19 @@ function paintInspector() {
     h("div", "side-b insp", body));
 }
 // ---------------------------------------------------------------- status bar + badges
-const clockEl = h("span", { class: "sb clock", "aria-hidden": "true" });
 function paintStatus() {
   const ov = S.ov || {};
   const team = ov.team;
   const msg = S.conn === "live" ? "Live" : S.conn === "connecting" ? "Connecting…" : S.connText || "Disconnected";
-  const air = views.get("airspace");
-  const flying = air ? air.inFlight() : 0;
   $("#statusbar").replaceChildren(
     h("span", { class: "sb", role: "status" }, h("i", { class: "st " + S.conn, "aria-hidden": "true" }), msg),
-    h("span", "sb wide", icon("team"), team ? h("span", null, h("b", { text: team.name }), team.connected ? " relay up, " + team.membersOnline + "/" + team.members + " online" : " relay down") : "solo"),
+    h("span", "sb wide", icon("team"), team ? h("span", null, h("b", { text: team.name }), team.connected ? ", " + team.membersOnline + " of " + team.members + " online" : ", relay offline") : "No team"),
     h("span", "sb-gap"),
     h("button", { class: "sb" + (ov.unread ? " warn" : ""), type: "button", title: "Unread for you", onclick: () => { PREFS.threadsOpen = false; openTab("threads"); } }, icon("inbox"), h("b", { text: String(ov.unread || 0) }), h("span", "wide", "unread")),
     h("button", { class: "sb wide", type: "button", title: "Waiting on you", onclick: () => { PREFS.threadsOpen = true; savePrefs(); openTab("threads"); const tv = views.get("threads"); if (tv) tv.refresh(); } }, h("b", { text: String(ov.todo || 0) }), "waiting on you"),
     h("button", { class: "sb" + (ov.held ? " hot" : ""), type: "button", title: "Held for approval", onclick: () => openTab("approvals") }, icon("approvals"), h("b", { text: String(ov.held || 0) }), h("span", "wide", "held")),
-    ov.paused ? h("button", { class: "sb warn", type: "button", onclick: () => control("resume") }, icon("pause"), h("b", { text: "PAUSED" }), "resume")
-      : h("button", { class: "sb wide", type: "button", title: "Pause all delivery", onclick: () => control("pause") }, icon("play"), "delivery live"),
-    h("span", "sb wide", h("b", { text: String(flying) }), "in flight"),
-    clockEl);
-  tickClock();
+    ov.paused ? h("button", { class: "sb warn", type: "button", onclick: () => control("resume") }, icon("pause"), h("b", { text: "Paused" }), "resume")
+      : h("button", { class: "sb wide", type: "button", title: "Pause all delivery", onclick: () => control("pause") }, icon("play"), "Delivery on"));
   const badge = (view, n, hot) => {
     const a = $('.ribbon [data-view="' + view + '"]');
     let b = $(".badge-n", a);
@@ -439,10 +429,9 @@ function paintStatus() {
   const banner = $("#paused");
   banner.hidden = !ov.paused;
 }
-function tickClock() { clockEl.textContent = T_HMS.format(Date.now()); }
 
 // ---------------------------------------------------------------- loaders
-async function refreshCounts() { try { S.ov = await api("overview"); S.you = { handle: S.ov.handle, host: S.ov.host }; paintStatus(); if (typeOf(S.paneTab[S.focusPane] || "") !== "thread" && !$("#inspector").contains(document.activeElement)) paintInspector(); } catch {} }
+async function refreshCounts() { try { S.ov = await api("overview"); S.you = { handle: S.ov.handle, host: S.ov.host }; paintStatus(); fan("onCounts"); if (typeOf(S.paneTab[S.focusPane] || "") !== "thread" && !$("#inspector").contains(document.activeElement)) paintInspector(); } catch {} }
 async function loadAgents() { try { const r = await api("agents?all=1"); setAgents(r.agents); if (r.you) S.you = r.you; } catch {} }
 async function loadTeam() { try { S.team = await api("team"); } catch {} }
 async function loadThreads() { try { const r = await api("threads?limit=60"); S.threads = r.threads; for (const t of r.threads) S.titles.set(t.thread, t.subject); } catch {} }
@@ -457,10 +446,10 @@ const soonStatus = debounce(paintStatus, 250);
 // ---------------------------------------------------------------- drawers, theme, palette, help
 const narrowR = window.matchMedia("(max-width: 1279px)"), narrowL = window.matchMedia("(max-width: 600px)");
 function closeDrawers() { app.classList.remove("drawer-l", "drawer-r"); $("#scrim").hidden = true; }
-// The explorer folds itself where room is short: under 1280 px, and beside Airspace under
-// 1600 px. Opening or closing it by hand is remembered for that width.
+// The explorer folds itself where room is short: under 1280 px, and beside the Overview (which
+// lists the agents itself) under 1600 px. Opening or closing it by hand is remembered for that width.
 const EXDEF = { n: false, a: false, w: true };
-const exCtx = () => (innerWidth < 1280 ? "n" : innerWidth < 1600 && S.paneTab.includes("airspace") ? "a" : "w");
+const exCtx = () => (innerWidth < 1280 ? "n" : innerWidth < 1600 && S.paneTab.includes("overview") ? "a" : "w");
 const exOpen = () => { const c = exCtx(), v = PREFS.exBy[c]; return v == null ? EXDEF[c] : !!v; };
 function applyExplorer() { const on = exOpen(); app.classList.toggle("no-explorer", !on); $("#tb-explorer").setAttribute("aria-pressed", String(on)); }
 function toggleExplorer() {
@@ -491,11 +480,6 @@ function applyTheme(next) {
   $$('meta[name="theme-color"]').forEach((m) => m.setAttribute("content", bg));
   fan("onTheme");
 }
-function toggleFreeze() {
-  const air = views.get("airspace");
-  if (air) air.toggleFreeze(); else { PREFS.freeze = !PREFS.freeze; savePrefs(); }
-  toast(PREFS.freeze ? "Motion frozen" : "Motion resumed");
-}
 function openSearch(q) { if (q != null) S.searchQ = q; S.focusSearch = true; openTab("search"); const v = views.get("search"); if (v && v.visible) v.show(); }
 function commands() {
   const out = [];
@@ -506,7 +490,6 @@ function commands() {
   if (S.ov && S.ov.paused) act("Resume delivery", "play", () => control("resume"), null, true); else act("Pause all delivery", "pause", () => control("pause"), null, true);
   if (S.ov && S.ov.held) act("Review held messages (" + S.ov.held + ")", "approvals", () => openTab("approvals"), null, true);
   act(PREFS.split ? "Close split view" : "Split view", "split", () => toggleSplit(), "\\", true);
-  act(PREFS.freeze ? "Resume scope motion" : "Freeze scope motion", "freeze", toggleFreeze, "F");
   act("Toggle explorer", "left", toggleExplorer, "E");
   act("Toggle inspector", "right", toggleInspector, "I");
   act("Close tab", "close", () => closeTab(S.paneTab[S.focusPane]), "Alt+W");
@@ -576,7 +559,7 @@ function palette() {
   input.focus();
 }
 function help() {
-  const keys = [["Ctrl K / Ctrl P", "Command palette"], ["1 to 6", "Airspace, Graph, Conversations, Agents, Approvals, Search"], ["Click, double-click", "Inspect, open a strip, blip or node"], ["/", "Search messages"], ["c", "New message"], ["j / k", "Next / previous item"], ["[ / ]", "Previous / next tab"], ["Alt W", "Close tab (or middle-click it)"], ["\\", "Split view"], ["Shift + click tab", "Open in the right pane"], ["e / i", "Explorer / inspector"], ["f", "Freeze scope motion"], ["Esc", "Leave a field, close a panel, clear the selection"], ["?", "This help"]];
+  const keys = [["Ctrl K / Ctrl P", "Command palette"], ["1 to 6", "Overview, Graph, Conversations, Agents, Approvals, Search"], ["Click, double-click", "Inspect, or open a message or node"], ["/", "Search messages"], ["c", "New message"], ["j / k", "Next / previous item"], ["[ / ]", "Previous / next tab"], ["Alt W", "Close tab (or middle-click it)"], ["\\", "Split view"], ["Shift + click tab", "Open in the right pane"], ["e / i", "Explorer / inspector"], ["Esc", "Leave a field, close a panel, clear the selection"], ["?", "This help"]];
   const dlg = dialog((d) => h("div", "dlg", h("h2", { text: "Keyboard shortcuts" }),
     h("div", "keys", keys.map(([k, val]) => [h("kbd", { text: k }), h("span", { text: val })])),
     h("h2", { text: "Message kinds" }), h("div", "keys", KINDS.map((k) => [kindCode(k), h("span", { text: klabel(k) + ": " + KMEAN[k] })])),
@@ -610,7 +593,6 @@ document.addEventListener("keydown", (e) => {
   else if (k === "j" || k === "k") { e.preventDefault(); navMove(k === "j" ? 1 : -1); }
   else if (k === "c") { e.preventDefault(); compose(); }
   else if (k === "?") help();
-  else if (k === "f") toggleFreeze();
   else if (k === "e") toggleExplorer();
   else if (k === "i") toggleInspector();
   else if (k === "\\") toggleSplit();
@@ -672,8 +654,8 @@ function connect() {
 }
 async function resync() {
   await Promise.all([refreshCounts(), api("log?limit=200").then((r) => ingestLog(r.messages), () => {}), loadAgents(), loadTeam(), loadThreads()]);
-  const air = views.get("airspace");
-  if (air) air.rebuild();
+  const ov = views.get("overview");
+  if (ov) ov.rebuild();
   fan("onAgents");
   for (const v of views.values()) if (v.soon) v.soon();
   paintExplorer();
@@ -686,7 +668,7 @@ function onEvent(ev) {
   } else if (ev.type === "delivery" && ev.delivery) {
     const d = ev.delivery, r = applyDelivery(d);
     if (r) fan("onDelivery", r.e, d, r.prev);
-    // Spoken: only what needs you. Everything else is on the board and in the log.
+    // Spoken: only what needs you. Everything else is in the activity feed.
     if (r && (!r.prev || r.prev.state !== d.state)) {
       if (heldHere(d)) announce("Held for approval: " + klabel(r.e.m.kind) + " from " + nameOf(r.e.m.from) + " to " + nameOf(d.to));
       else if (!r.prev && isYou(d.to) && ANSWERED.has(r.e.m.kind)) announce(klabel(r.e.m.kind) + " for you from " + nameOf(r.e.m.from) + ": " + r.e.m.preview);
@@ -729,17 +711,16 @@ function initShell() {
   window.addEventListener("beforeunload", (e) => { if ($$("textarea").some((t) => t.value.trim())) e.preventDefault(); });
   buildExplorer();
   applyTheme();
-  setInterval(tickClock, 1000);
   setInterval(() => { $$("time.ago").forEach((el) => { el.textContent = ago(el.getAttribute("datetime")); }); $$("[data-p]").forEach(paintAge); }, 30000);
 }
 function parseHash() {
   const raw = location.hash.replace(/^#\/?/, "");
   const parts = raw.split("/");
-  let view = parts[0] || "airspace", arg = "";
+  let view = parts[0] || "overview", arg = "";
   try { arg = decodeURIComponent(parts.slice(1).join("/")); } catch {}
-  if (view === "overview" || view === "live") view = "airspace";
+  if (view === "airspace" || view === "live") view = "overview";
   if ((view === "thread" || view === "agent") && arg) return view + "/" + arg;
-  return SINGLE.includes(view) ? view : "airspace";
+  return SINGLE.includes(view) ? view : "overview";
 }
 function route() { if (!S.expired) openTab(parseHash()); }
 // Saved tabs whose conversation or agent is gone are dropped before the layout comes back.
@@ -761,7 +742,7 @@ async function boot() {
   await pruneTabs();
   const want = parseHash();
   const panes = (PREFS.panes || []).filter(validId);
-  if (!PREFS.tabs.length) PREFS.tabs = ["airspace"];
+  if (!PREFS.tabs.length) PREFS.tabs = ["overview"];
   for (const id of panes) if (!PREFS.tabs.includes(id)) PREFS.tabs.push(id);
   const split = !!PREFS.split && panes.length === 2 && panes[0] !== panes[1];
   PREFS.split = false;

@@ -8,10 +8,10 @@ const HTML = `<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="dark light">
-<meta name="theme-color" content="#0E1116" media="(prefers-color-scheme: dark)">
-<meta name="theme-color" content="#F8F9FB" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#09090B" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#FFFFFF" media="(prefers-color-scheme: light)">
 <meta name="referrer" content="no-referrer">
-<meta name="description" content="agentlink tower: watch your agents' messages and act on them">
+<meta name="description" content="agentlink: see what your agents say to each other and act on it">
 <title>agentlink</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/app.css">
@@ -21,8 +21,8 @@ const HTML = `<!doctype html>
 <a class="skip" href="#ws">Skip to workspace</a>
 <div class="app" id="app">
 <nav class="ribbon" aria-label="Views">
-<a class="brand" href="#/airspace" aria-label="agentlink tower"><svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="16" cy="16" r="12.5"/><circle cx="16" cy="16" r="6.5" opacity=".55"/><path d="M16 16l8.8-8.8" stroke-linecap="round"/><circle cx="21.5" cy="12.6" r="1.8" fill="currentColor" stroke="none"/><circle cx="11" cy="20" r="1.4" fill="currentColor" stroke="none" opacity=".7"/></svg></a>
-<a class="rb" href="#/airspace" data-view="airspace" data-icon="radar" aria-label="Airspace"><span class="rb-l">Airspace</span></a>
+<a class="brand" href="#/overview" aria-label="agentlink"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="12" r="3.25"/><circle cx="17" cy="12" r="3.25"/><path d="M10.25 12h3.5"/></svg></a>
+<a class="rb" href="#/overview" data-view="overview" data-icon="overview" aria-label="Overview"><span class="rb-l">Overview</span></a>
 <a class="rb" href="#/graph" data-view="graph" data-icon="graph" aria-label="Graph"><span class="rb-l">Graph</span></a>
 <a class="rb" href="#/threads" data-view="threads" data-icon="threads" aria-label="Conversations"><span class="rb-l">Conversations</span></a>
 <a class="rb" href="#/agents" data-view="agents" data-icon="agents" aria-label="Agents"><span class="rb-l">Agents</span></a>
@@ -59,7 +59,7 @@ const HTML = `<!doctype html>
 </html>
 `;
 
-const FAVICON = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#0E1116"/><g fill="none" stroke="#F0A43A" stroke-width="1.8"><circle cx="16" cy="16" r="11"/><circle cx="16" cy="16" r="5.5" opacity=".55"/><path d="M16 16l7.8-7.8" stroke-linecap="round"/></g><circle cx="21" cy="12.8" r="2" fill="#7FCB9B"/></svg>`;
+const FAVICON = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#18181B"/><g fill="none" stroke="#FAFAFA" stroke-width="2.4" stroke-linecap="round"><circle cx="10" cy="16" r="4.2"/><path d="M14.2 16h3.6"/></g><circle cx="22" cy="16" r="4.2" fill="#4C8DFF"/></svg>`;
 
 export const ASSETS: Record<string, { type: string; body: string }> = {
   "/": { type: "text/html; charset=utf-8", body: HTML },
